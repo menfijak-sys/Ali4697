@@ -37,7 +37,7 @@ const userCache = new Map();
 const userSessions = new Map();
 const adminSessions = new Map();
 const spamProtection = new Map();
-const lastBotMessage = new Map(); // Track message to edit
+const lastBotMessage = new Map(); 
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
@@ -57,30 +57,23 @@ const adminKeyboard = Markup.keyboard([
 
 const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
 
-// Delete user message, but keep bot's keyboard
-async function deleteUserMsg(ctx) {
-    try { await ctx.deleteMessage(); } catch (e) {}
+// THE FIX: Delete old message, send new one. Keeps keyboard alive.
+async function sendTracked(chatId, text, keyboard) {
+    const key = chatId.toString();
+    const old = lastBotMessage.get(key);
+    if (old) {
+        bot.telegram.deleteMessage(chatId, old).catch(() => {});
+    }
+    const msg = await bot.telegram.sendMessage(chatId, text, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        ...(keyboard || {})
+    });
+    lastBotMessage.set(key, msg.message_id);
+    return msg;
 }
 
-// SMART SEND: Edits the last message if possible, or sends a new one
-async function smartSend(ctx, text, keyboard, forceNew = false) {
-    const userId = ctx.from.id.toString();
-    
-    if (!forceNew && lastBotMessage.has(userId)) {
-        try {
-            await ctx.telegram.editMessageText(ctx.chat.id, lastBotMessage.get(userId), null, text, { 
-                parse_mode: 'HTML', 
-                reply_markup: keyboard 
-            });
-            return;
-        } catch (e) {
-            // If edit fails (message too old or not modified), send new
-        }
-    }
-    
-    const msg = await ctx.replyWithHTML(text, keyboard);
-    lastBotMessage.set(userId, msg.message_id);
-}
+const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
 
 async function getUser(userId) {
     userId = userId.toString();
@@ -107,24 +100,54 @@ async function updateCacheAndDb(userId, data, immediate = false) {
 async function checkMembership(userId) {
     try {
         for (const ch of config.REQUIRED_CHANNELS) {
-            const member = await bot.telegram.getChatMember(ch.username, userId);
+            const member = await bot.telegram.getChatMember(ch.username, Number(userId));
             if (!['member', 'administrator', 'creator'].includes(member.status)) return false;
         }
         return true;
-    } catch (e) { return false; }
+    } catch (e) { 
+        console.error('Channel check failed:', e.message);
+        return false; 
+    }
+}
+
+async function completeVerification(ctx, userId) {
+    await updateCacheAndDb(userId, { isVerified: true }, true);
+    const user = await getUser(userId);
+    
+    if (user.referredBy && !user.referralRewarded) {
+        const refUser = await getUser(user.referredBy);
+        if (refUser) {
+            await updateCacheAndDb(user.referredBy, {
+                balance: refUser.balance + config.APP_CONFIG.referralBonus,
+                totalEarned: refUser.totalEarned + config.APP_CONFIG.referralBonus,
+                inviteCount: refUser.inviteCount + 1
+            }, true);
+            
+            await updateCacheAndDb(userId, { referralRewarded: true }, true);
+            
+            bot.telegram.sendMessage(user.referredBy, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}).`, { parse_mode: 'HTML' }).catch(()=>{});
+        }
+    }
+
+    await smartSend(ctx, 
+        `👋 Welcome <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `✅ Your account is now verified.\n` +
+        `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
+        `👥 Referrals: <b>${user.inviteCount}</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Select an option below:`,
+        mainKeyboard
+    );
 }
 
 // ==========================================
-// 3. START COMMAND
+// 3. START COMMAND & VERIFY ACTION
 // ==========================================
 bot.start(async (ctx) => {
-    await deleteUserMsg(ctx);
     const userId = ctx.from.id.toString();
     const referrerId = ctx.startPayload;
     let user = await getUser(userId);
-
-    // Reset session tracking so start always sends fresh
-    lastBotMessage.delete(userId);
 
     if (!user) {
         user = {
@@ -132,7 +155,7 @@ bot.start(async (ctx) => {
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
             referredBy: referrerId || null, isVerified: false, walletAddress: null,
             lastWithdrawAt: 0, taskTrial: 0, taskCycleStart: Date.now(), taskAdsCount: 0,
-            history: [], createdAt: Date.now()
+            history: [], createdAt: Date.now(), referralRewarded: false
         };
         if (db) await db.collection('users').doc(userId).set(user);
         userCache.set(userId, user);
@@ -142,32 +165,11 @@ bot.start(async (ctx) => {
         if (ADMIN_ID) {
             bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(()=>{});
         }
-
-        if (referrerId && referrerId !== userId) {
-            const refUser = await getUser(referrerId);
-            if (refUser) {
-                await updateCacheAndDb(referrerId, {
-                    balance: refUser.balance + config.APP_CONFIG.referralBonus,
-                    totalEarned: refUser.totalEarned + config.APP_CONFIG.referralBonus,
-                    inviteCount: refUser.inviteCount + 1
-                }, true);
-                bot.telegram.sendMessage(referrerId, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}).`, { parse_mode: 'HTML' }).catch(()=>{});
-            }
-        }
     }
 
     if (await checkMembership(userId)) {
-        await updateCacheAndDb(userId, { isVerified: true }, true);
-        return smartSend(ctx, 
-            `👋 Welcome back, <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
-            `━━━━━━━━━━━━━━━━━━━━\n` +
-            `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
-            `👥 Referrals: <b>${user.inviteCount}</b>\n` +
-            `━━━━━━━━━━━━━━━━━━━━\n` +
-            `Select an option below:`,
-            mainKeyboard,
-            true // Force new to reset UI
-        );
+        await completeVerification(ctx, userId);
+        return;
     }
 
     const buttons = config.REQUIRED_CHANNELS.map(ch => [Markup.button.url(`📢 Join ${ch.name}`, `https://t.me/${ch.username.replace('@','')}`)]);
@@ -185,16 +187,29 @@ bot.start(async (ctx) => {
         `⚡ Withdrawals are 100% FREE and FAST!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `👇 <i>Please join the channels below to activate your account:</i>`,
-        Markup.inlineKeyboard(buttons),
-        true
+        Markup.inlineKeyboard(buttons)
     );
 });
 
+bot.action('verify_user', async (ctx) => {
+    const userId = ctx.from.id.toString();
+    await ctx.answerCbQuery('⏳ Checking...').catch(() => {});
+    
+    try {
+        if (!(await checkMembership(userId))) {
+            return ctx.answerCbQuery('❌ Please join all channels first', { show_alert: true }).catch(() => {});
+        }
+        await completeVerification(ctx, userId);
+    } catch (e) {
+        console.error('Verify error:', e);
+        ctx.reply('⚠️ Error verifying, please try again.').catch(() => {});
+    }
+});
+
 // ==========================================
-// 4. MENU HANDLERS (Using SmartSend to Edit)
+// 4. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
-    await deleteUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     smartSend(ctx, 
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
@@ -208,14 +223,14 @@ bot.hears('💰 Balance', async (ctx) => {
 });
 
 bot.hears('📜 History', async (ctx) => {
-    await deleteUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     const hist = user.history || [];
     
     if (hist.length === 0) return smartSend(ctx, '📭 <b>No transactions found.</b>', mainKeyboard);
 
     let text = `📜 <b>Transaction History</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
-    hist.slice(0, 5).forEach(tx => {
+    // THE FIX: Show latest 5 transactions in reverse order
+    hist.slice(-5).reverse().forEach(tx => {
         const date = new Date(tx.date).toLocaleDateString();
         const icon = tx.amount > 0 ? '🟢' : '🔴';
         text += `${icon} ${tx.type}: <b>${formatAmount(tx.amount)}</b> (${date})\n`;
@@ -225,7 +240,6 @@ bot.hears('📜 History', async (ctx) => {
 });
 
 bot.hears('🔗 Referral', async (ctx) => {
-    await deleteUserMsg(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
     smartSend(ctx, 
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
@@ -236,7 +250,6 @@ bot.hears('🔗 Referral', async (ctx) => {
 });
 
 bot.hears('⚙️ Settings', async (ctx) => {
-    await deleteUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     smartSend(ctx, 
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
@@ -248,16 +261,14 @@ bot.hears('⚙️ Settings', async (ctx) => {
 
 bot.action('change_wallet', async (ctx) => {
     await ctx.answerCbQuery();
-    await deleteUserMsg(ctx);
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
     smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
 });
 
 // ==========================================
-// 5. WITHDRAWAL FLOW
+// 5. WITHDRAWAL
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
-    await deleteUserMsg(ctx);
     const userId = ctx.from.id.toString();
     const user = await getUser(userId);
     
@@ -286,10 +297,9 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 6. TASKS (Fixed 20-second timer & edits)
+// 6. TASKS
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
-    await deleteUserMsg(ctx);
     const userId = ctx.from.id.toString();
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
@@ -328,7 +338,6 @@ bot.action('task_visited', async (ctx) => {
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
     
-    // Edit the task message to show verifying
     smartSend(ctx, `⏳ <b>Verifying visit...</b>`);
 
     setTimeout(async () => {
@@ -545,6 +554,9 @@ bot.on('photo', async (ctx) => {
         startBroadcast(userId, { photo, caption: ctx.message.caption || '' });
     }
 });
+
+// Catch all errors
+bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
 // 9. SERVER
