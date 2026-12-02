@@ -51,7 +51,16 @@ const mainKeyboard = Markup.keyboard([
     ['📜 History', '⚙️ Settings']
 ]).resize();
 
-// زر الرجوع الذي سيظهر في الأقسام الفرعية
+// الأزرار السفلية لقسم المهام
+const tasksKeyboard = Markup.keyboard([
+    ['👁️ Visit Ad', '🔙 Back to Menu']
+]).resize();
+
+// الأزرار السفلية لقسم الإعدادات
+const settingsKeyboard = Markup.keyboard([
+    ['💾 Save/Change Wallet', '🔙 Back to Menu']
+]).resize();
+
 const backKeyboard = Markup.keyboard([
     ['🔙 Back to Menu']
 ]).resize();
@@ -300,7 +309,6 @@ bot.hears('📜 History', async (ctx) => {
     smartSend(ctx, text, mainKeyboard);
 });
 
-// Here we add the Back Button for Referral
 bot.hears('🔗 Referral', async (ctx) => {
     await cleanUserMsg(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
@@ -308,11 +316,11 @@ bot.hears('🔗 Referral', async (ctx) => {
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
         `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!`,
-        backKeyboard // Added Back Button
+        backKeyboard
     );
 });
 
-// Here we add the Back Button for Settings
+// Settings Section (Now uses bottom keyboard)
 bot.hears('⚙️ Settings', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
@@ -320,14 +328,14 @@ bot.hears('⚙️ Settings', async (ctx) => {
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Current Wallet:\n<code>${user.walletAddress || 'Not set'}</code>\n\n` +
         `🔐 Status: ${user.isVerified ? 'Verified ✅' : 'Not Verified ❌'}`,
-        Markup.inlineKeyboard([[Markup.button.callback('🔄 Change Wallet', 'change_wallet')]])
+        settingsKeyboard // Changed to bottom keyboard
     );
 });
 
-bot.action('change_wallet', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('💾 Save/Change Wallet', async (ctx) => {
+    await cleanUserMsg(ctx);
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
+    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, backKeyboard);
 });
 
 // ==========================================
@@ -364,7 +372,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 6. TASKS (With Back Button)
+// 6. TASKS (Now uses bottom keyboard)
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -380,40 +388,62 @@ bot.hears('📋 Tasks', async (ctx) => {
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         const left = task.cycleDuration - (now - user.taskCycleStart);
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, backKeyboard);
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, tasksKeyboard);
     }
 
     smartSend(ctx, 
         `📋 <b>Ad Task</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `🎁 Reward: <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)})\n` +
         `📊 Progress: ${user.taskAdsCount}/5\n\n` +
-        `<a href="${task.url}">👉 Click here to view the Ad</a>\n\n` +
-        `<i>Stay for 20 seconds, then click "Visited".</i>`,
-        Markup.inlineKeyboard([[Markup.button.callback('✅ I have visited', 'task_visited')]])
+        `Click "👁️ Visit Ad" below to view the ad.\n` +
+        `<i>Stay for 20 seconds, then return and click "Verify Visit".</i>`,
+        tasksKeyboard // Changed to bottom keyboard
     );
 });
 
-bot.action('task_visited', async (ctx) => {
+// Visit Ad Button
+bot.hears('👁️ Visit Ad', async (ctx) => {
+    const userId = ctx.from.id.toString();
+    const user = await getUser(userId);
+    const task = config.TASKS_CONFIG.visitAd;
+    
+    if (user.taskAdsCount >= task.maxAdsPerCycle) {
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>`, tasksKeyboard);
+    }
+
+    // We send the link in the message
+    await cleanUserMsg(ctx);
+    smartSend(ctx, 
+        `🔗 <a href="${task.url}">Click here to visit the ad</a>\n\n` +
+        `⏳ Wait 20 seconds, then click "Verify Visit" in the menu below.`,
+        Markup.keyboard([
+            ['✅ Verify Visit'],
+            ['🔙 Back to Menu']
+        ]).resize()
+    );
+});
+
+// Verify Visit Button
+bot.hears('✅ Verify Visit', async (ctx) => {
     const userId = ctx.from.id.toString();
     
     if (spamProtection.has(userId) && Date.now() - spamProtection.get(userId) < 20000) {
-        return ctx.answerCbQuery('⏳ Please wait, verifying your previous click...', { show_alert: true });
+        return ctx.reply('⏳ Please wait, verifying your previous click...', { show_alert: true });
     }
     spamProtection.set(userId, Date.now());
     
-    await ctx.answerCbQuery('Verifying...');
-    
+    await cleanUserMsg(ctx);
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
     
-    smartSend(ctx, `⏳ <b>Verifying visit...</b>`);
+    smartSend(ctx, `⏳ <b>Verifying visit...</b>`, backKeyboard);
 
     setTimeout(async () => {
         user = await getUser(userId);
         
         if (user.taskTrial === 0 || user.taskTrial === 2) {
             await updateCacheAndDb(userId, { taskTrial: 1, taskAdsCount: user.taskAdsCount + 1, taskCycleStart: user.taskAdsCount === 0 ? Date.now() : user.taskCycleStart }, true);
-            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, backKeyboard);
+            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, tasksKeyboard);
         } else if (user.taskTrial === 1) {
             const newBal = user.balance + task.reward;
             await updateCacheAndDb(userId, { 
@@ -423,7 +453,7 @@ bot.action('task_visited', async (ctx) => {
                 taskAdsCount: user.taskAdsCount + 1,
                 history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
             }, true);
-            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, backKeyboard);
+            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, tasksKeyboard);
         }
         
         spamProtection.delete(userId);
@@ -599,7 +629,7 @@ bot.on('text', async (ctx) => {
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         await cleanUserMsg(ctx);
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
-            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, withdrawKeyboard);
+            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, backKeyboard);
         }
         
         const user = await getUser(userId);
