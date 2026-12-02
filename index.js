@@ -37,7 +37,7 @@ const userCache = new Map();
 const userSessions = new Map();
 const adminSessions = new Map();
 const spamProtection = new Map();
-const lastBotMessage = new Map(); // NEW: Tracks last bot message to delete it
+const lastBotMessageId = new Map(); // NEW: Only store ID, don't delete the keyboard message
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
@@ -57,21 +57,20 @@ const adminKeyboard = Markup.keyboard([
 
 const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
 
-// NEW: Improved safe delete to avoid stacking
+// NEW: Smart cleanup that doesn't break the keyboard
 async function cleanChat(ctx) {
     const userId = ctx.from.id.toString();
     // Delete user's message
     try { await ctx.deleteMessage(); } catch (e) {}
-    // Delete bot's last message
-    if (lastBotMessage.has(userId)) {
-        try { await ctx.telegram.deleteMessage(ctx.chat.id, lastBotMessage.get(userId)); } catch (e) {}
-    }
+    
+    // We do NOT delete the bot's last message if it's the main menu to keep the keyboard alive.
+    // Instead, we just track the new message ID.
 }
 
 async function sendMessage(ctx, text, keyboard) {
     const userId = ctx.from.id.toString();
     const msg = await ctx.replyWithHTML(text, keyboard);
-    lastBotMessage.set(userId, msg.message_id);
+    lastBotMessageId.set(userId, msg.message_id);
 }
 
 async function getUser(userId) {
@@ -178,7 +177,7 @@ bot.start(async (ctx) => {
 });
 
 // ==========================================
-// 4. MENU HANDLERS
+// 4. MENU HANDLERS (Using Edit instead of Delete to keep Keyboard)
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
     await cleanChat(ctx);
