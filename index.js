@@ -57,7 +57,10 @@ const adminKeyboard = Markup.keyboard([
 const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
 
 async function safeDelete(ctx) {
-    try { await ctx.deleteMessage(); } catch (e) {}
+    try { 
+        await new Promise(resolve => setTimeout(resolve, 300));
+        await ctx.deleteMessage(); 
+    } catch (e) {}
 }
 
 async function getUser(userId) {
@@ -82,9 +85,6 @@ async function updateCacheAndDb(userId, data, immediate = false) {
     }
 }
 
-// ==========================================
-// 3. MISSING FUNCTION FIXED HERE
-// ==========================================
 async function checkMembership(userId) {
     try {
         for (const ch of config.REQUIRED_CHANNELS) {
@@ -95,9 +95,6 @@ async function checkMembership(userId) {
     } catch (e) { return false; }
 }
 
-// ==========================================
-// 4. SMART COUNTER & NOTIFICATIONS
-// ==========================================
 async function incrementUserCounter() {
     if (!db) return;
     const counterRef = db.collection('stats').doc('counters');
@@ -113,7 +110,7 @@ async function notifyAdminNewUser(firstName, username, userId) {
 }
 
 // ==========================================
-// 5. START COMMAND
+// 3. START COMMAND
 // ==========================================
 bot.start(async (ctx) => {
     await safeDelete(ctx);
@@ -182,13 +179,14 @@ bot.start(async (ctx) => {
 });
 
 // ==========================================
-// 6. MENU HANDLERS
+// 4. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
     await safeDelete(ctx);
     const user = await getUser(ctx.from.id.toString());
     ctx.replyWithHTML(
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
+        `🆔 ID: <code>${user.userId}</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
         `💵 Total Earned: <b>${formatAmount(user.totalEarned)}</b>\n` +
@@ -227,7 +225,7 @@ bot.action('change_wallet', async (ctx) => {
 });
 
 // ==========================================
-// 7. WITHDRAWAL
+// 5. WITHDRAWAL FLOW (FIXED - 3 STEPS)
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
     await safeDelete(ctx);
@@ -248,17 +246,19 @@ bot.hears('💸 Withdraw', async (ctx) => {
         return ctx.replyWithHTML(`❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\nYour Balance: <b>${formatAmount(user.balance)}</b>`, mainKeyboard);
     }
 
-    userSessions.set(userId, { action: 'awaiting_wallet' });
+    // STEP 1: Ask for Amount
+    userSessions.set(userId, { action: 'awaiting_amount' });
     ctx.replyWithHTML(
         `💸 <b>Withdrawal Request</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
-        `📤 Please send your <b>BEP20 (BSC)</b> wallet address:\n` +
-        `<i>Example: 0x8fB2...2067</i>`,
+        `💳 Your Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
+        `📉 Minimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\n\n` +
+        `✏️ Please enter the <b>amount of $DAR</b> you want to withdraw:`,
         cancelKeyboard
     );
 });
 
 // ==========================================
-// 8. TASKS
+// 6. TASKS
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await safeDelete(ctx);
@@ -316,7 +316,7 @@ bot.action('task_visited', async (ctx) => {
 });
 
 // ==========================================
-// 9. ADMIN & BROADCAST
+// 7. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -337,8 +337,12 @@ async function startBroadcast(adminId, messageObj) {
         const batch = users.slice(i, i + 20);
         await Promise.all(batch.map(async (uid) => {
             try {
-                if (messageObj.photo) await bot.telegram.sendPhoto(uid, messageObj.photo, { caption: messageObj.caption, parse_mode: 'HTML' });
-                else await bot.telegram.sendMessage(uid, messageObj.text, { parse_mode: 'HTML' });
+                if (messageObj.photo) {
+                    if (messageObj.caption) await bot.telegram.sendPhoto(uid, messageObj.photo, { caption: messageObj.caption, parse_mode: 'HTML' });
+                    else await bot.telegram.sendPhoto(uid, messageObj.photo);
+                } else {
+                    await bot.telegram.sendMessage(uid, messageObj.text, { parse_mode: 'HTML' });
+                }
                 success++;
             } catch (e) {}
         }));
@@ -349,7 +353,7 @@ async function startBroadcast(adminId, messageObj) {
 }
 
 // ==========================================
-// 10. TEXT HANDLER
+// 8. TEXT HANDLER
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -386,6 +390,13 @@ bot.on('text', async (ctx) => {
             adminSessions.set(userId, { loggedIn: true, addBalance: true });
             return ctx.replyWithHTML(`💵 Send User ID and Amount (Example: 123456789 50):`);
         }
+        if (text === '📊 Statistics') {
+            if (db) {
+                const doc = await db.collection('stats').doc('counters').get();
+                const count = doc.exists ? doc.data().totalUsers : 0;
+                return ctx.replyWithHTML(`📊 <b>Total Users:</b> ${count}`, adminKeyboard);
+            }
+        }
     }
 
     if (adminSession?.waitingBroadcast) {
@@ -418,10 +429,36 @@ bot.on('text', async (ctx) => {
             if (target) {
                 await updateCacheAndDb(targetId, { balance: target.balance + amount }, true);
                 adminSessions.set(userId, { loggedIn: true });
-                return ctx.reply(`✅ Added ${amount} D to user ${targetId}.`, adminKeyboard);
+                
+                bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b>`, { parse_mode: 'HTML' }).catch(()=>{});
+                
+                return ctx.reply(`✅ Added ${amount} D to user ${targetId}. User notified.`, adminKeyboard);
             }
         }
         return ctx.reply('❌ Invalid format. Use: ID Amount', adminKeyboard);
+    }
+
+    // --- WITHDRAWAL FLOW (AMOUNT -> WALLET) ---
+    if (session?.action === 'awaiting_amount') {
+        const amount = parseFloat(text);
+        const user = await getUser(userId);
+
+        if (isNaN(amount) || amount < config.APP_CONFIG.minWithdrawAmount) {
+            return ctx.replyWithHTML(`❌ <b>Invalid Amount</b>\nMinimum withdrawal is <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>. Please try again.`);
+        }
+        if (amount > user.balance) {
+            return ctx.replyWithHTML(`❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b>. Please try again.`);
+        }
+
+        // Step 2: Amount OK, Ask for Wallet
+        userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
+        ctx.replyWithHTML(
+            `✅ Amount set to: <b>${formatAmount(amount)}</b>\n\n` +
+            `📤 Now, please send your <b>BEP20 (BSC)</b> wallet address:\n` +
+            `<i>Example: 0x8fB2...2067</i>`,
+            cancelKeyboard
+        );
+        return;
     }
 
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
@@ -436,8 +473,14 @@ bot.on('text', async (ctx) => {
             return ctx.replyWithHTML(`✅ Wallet updated successfully!`, mainKeyboard);
         }
 
-        const amount = config.APP_CONFIG.minWithdrawAmount;
-        await updateCacheAndDb(userId, { balance: user.balance - amount, lastWithdrawAt: Date.now(), walletAddress: text, withdrawCount: (user.withdrawCount || 0) + 1 }, true);
+        // Final Step: Process Withdrawal
+        const amount = session.amount;
+        await updateCacheAndDb(userId, { 
+            balance: user.balance - amount, 
+            lastWithdrawAt: Date.now(), 
+            walletAddress: text, 
+            withdrawCount: (user.withdrawCount || 0) + 1 
+        }, true);
         userSessions.delete(userId);
 
         if (WITHDRAWAL_GROUP_ID) {
@@ -462,8 +505,20 @@ bot.on('text', async (ctx) => {
     }
 });
 
+// Handle Photos for Broadcast
+bot.on('photo', async (ctx) => {
+    const userId = ctx.from.id.toString();
+    const adminSession = adminSessions.get(userId);
+    
+    if (adminSession?.loggedIn && adminSession?.waitingBroadcast) {
+        adminSessions.set(userId, { loggedIn: true });
+        const photo = ctx.message.photo[ctx.message.photo.length - 1].file_id;
+        startBroadcast(userId, { photo, caption: ctx.message.caption || '' });
+    }
+});
+
 // ==========================================
-// 11. SERVER
+// 9. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
