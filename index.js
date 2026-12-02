@@ -51,7 +51,8 @@ const mainKeyboard = Markup.keyboard([
     ['📜 History', '⚙️ Settings']
 ]).resize();
 
-const tasksKeyboard = Markup.keyboard([
+// زر الرجوع الذي سيظهر في الأقسام الفرعية
+const backKeyboard = Markup.keyboard([
     ['🔙 Back to Menu']
 ]).resize();
 
@@ -125,11 +126,9 @@ async function getMissingChannels(userId) {
     return missing;
 }
 
-// Strict Verification & Rewards Logic
 async function completeVerification(ctx, userId) {
     const cur = await getUser(userId);
     
-    // 1. If already verified, just show menu
     if (cur.isVerified) {
         await cleanUserMsg(ctx);
         return smartSend(ctx, 
@@ -143,7 +142,6 @@ async function completeVerification(ctx, userId) {
         );
     }
 
-    // 2. Grant Join Bonus (25 DAR)
     const newBalance = cur.balance + 25;
     await updateCacheAndDb(userId, {
         isVerified: true,
@@ -152,7 +150,6 @@ async function completeVerification(ctx, userId) {
         history: [...(cur.history || []), { type: 'Join Bonus', amount: 25, date: Date.now() }]
     }, true);
 
-    // 3. Grant Referral Bonus to Referrer (if applicable and not already rewarded)
     if (cur.referredBy && !cur.referralRewarded) {
         const refUser = await getUser(cur.referredBy);
         if (refUser) {
@@ -169,7 +166,6 @@ async function completeVerification(ctx, userId) {
         }
     }
 
-    // 4. Show Success Message
     await cleanUserMsg(ctx);
     await smartSend(ctx, 
         `👋 Welcome <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
@@ -304,6 +300,7 @@ bot.hears('📜 History', async (ctx) => {
     smartSend(ctx, text, mainKeyboard);
 });
 
+// Here we add the Back Button for Referral
 bot.hears('🔗 Referral', async (ctx) => {
     await cleanUserMsg(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
@@ -311,10 +308,11 @@ bot.hears('🔗 Referral', async (ctx) => {
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
         `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!`,
-        Markup.inlineKeyboard([[Markup.button.url('Share Link', `https://t.me/share/url?url=${link}`)]])
+        backKeyboard // Added Back Button
     );
 });
 
+// Here we add the Back Button for Settings
 bot.hears('⚙️ Settings', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
@@ -329,7 +327,7 @@ bot.hears('⚙️ Settings', async (ctx) => {
 bot.action('change_wallet', async (ctx) => {
     await ctx.answerCbQuery();
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, withdrawKeyboard);
+    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
 });
 
 // ==========================================
@@ -382,7 +380,7 @@ bot.hears('📋 Tasks', async (ctx) => {
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         const left = task.cycleDuration - (now - user.taskCycleStart);
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, tasksKeyboard);
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, backKeyboard);
     }
 
     smartSend(ctx, 
@@ -415,7 +413,7 @@ bot.action('task_visited', async (ctx) => {
         
         if (user.taskTrial === 0 || user.taskTrial === 2) {
             await updateCacheAndDb(userId, { taskTrial: 1, taskAdsCount: user.taskAdsCount + 1, taskCycleStart: user.taskAdsCount === 0 ? Date.now() : user.taskCycleStart }, true);
-            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, tasksKeyboard);
+            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, backKeyboard);
         } else if (user.taskTrial === 1) {
             const newBal = user.balance + task.reward;
             await updateCacheAndDb(userId, { 
@@ -425,14 +423,14 @@ bot.action('task_visited', async (ctx) => {
                 taskAdsCount: user.taskAdsCount + 1,
                 history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
             }, true);
-            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, tasksKeyboard);
+            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, backKeyboard);
         }
         
         spamProtection.delete(userId);
     }, 20000);
 });
 
-// Back to Menu Button
+// Back to Menu Button Handler
 bot.hears('🔙 Back to Menu', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
