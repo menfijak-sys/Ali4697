@@ -44,10 +44,19 @@ const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
 const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
 
+// Keyboards
 const mainKeyboard = Markup.keyboard([
     ['💰 Balance', '📋 Tasks'],
     ['🔗 Referral', '💸 Withdraw'],
     ['📜 History', '⚙️ Settings']
+]).resize();
+
+const tasksKeyboard = Markup.keyboard([
+    ['🔙 Back to Menu']
+]).resize();
+
+const withdrawKeyboard = Markup.keyboard([
+    ['🔙 Cancel']
 ]).resize();
 
 const adminKeyboard = Markup.keyboard([
@@ -56,8 +65,7 @@ const adminKeyboard = Markup.keyboard([
     ['🔙 Exit Admin']
 ]).resize();
 
-const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
-
+// Utils
 async function sendTracked(chatId, text, keyboard) {
     const key = chatId.toString();
     const old = lastBotMessage.get(key);
@@ -101,7 +109,6 @@ async function updateCacheAndDb(userId, data, immediate = false) {
     }
 }
 
-// الدالة المعدلة للتحقق وإرجاع القنوات الناقصة
 async function getMissingChannels(userId) {
     const missing = [];
     for (const ch of config.REQUIRED_CHANNELS) {
@@ -112,16 +119,17 @@ async function getMissingChannels(userId) {
             }
         } catch (e) { 
             console.error(`Channel check failed for ${ch.username}:`, e.message);
-            // إذا فشل الاتصال بالقناة، نعتبرها ناقصة لمنع التلاعب
             missing.push(ch); 
         }
     }
     return missing;
 }
 
+// Strict Verification & Rewards Logic
 async function completeVerification(ctx, userId) {
     const cur = await getUser(userId);
     
+    // 1. If already verified, just show menu
     if (cur.isVerified) {
         await cleanUserMsg(ctx);
         return smartSend(ctx, 
@@ -135,6 +143,7 @@ async function completeVerification(ctx, userId) {
         );
     }
 
+    // 2. Grant Join Bonus (25 DAR)
     const newBalance = cur.balance + 25;
     await updateCacheAndDb(userId, {
         isVerified: true,
@@ -143,6 +152,7 @@ async function completeVerification(ctx, userId) {
         history: [...(cur.history || []), { type: 'Join Bonus', amount: 25, date: Date.now() }]
     }, true);
 
+    // 3. Grant Referral Bonus to Referrer (if applicable and not already rewarded)
     if (cur.referredBy && !cur.referralRewarded) {
         const refUser = await getUser(cur.referredBy);
         if (refUser) {
@@ -159,6 +169,7 @@ async function completeVerification(ctx, userId) {
         }
     }
 
+    // 4. Show Success Message
     await cleanUserMsg(ctx);
     await smartSend(ctx, 
         `👋 Welcome <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
@@ -199,7 +210,6 @@ bot.start(async (ctx) => {
         }
     }
 
-    // التحقق من القنوات الناقصة
     const missing = await getMissingChannels(userId);
     
     if (missing.length === 0) {
@@ -207,7 +217,6 @@ bot.start(async (ctx) => {
         return;
     }
 
-    // عرض القنوات الناقصة
     const buttons = config.REQUIRED_CHANNELS.map(ch => {
         const isMissing = missing.find(m => m.username === ch.username);
         const btnText = isMissing ? `❌ Join ${ch.name}` : `✅ Joined ${ch.name}`;
@@ -248,7 +257,6 @@ bot.action('verify_user', async (ctx) => {
         const missing = await getMissingChannels(userId);
         
         if (missing.length > 0) {
-            // عرض رسالة تنبيه بالقنوات المتبقية
             const missingNames = missing.map(m => m.name).join(', ');
             return ctx.answerCbQuery(`❌ You must join: ${missingNames}`, { show_alert: true }).catch(() => {});
         }
@@ -321,7 +329,7 @@ bot.hears('⚙️ Settings', async (ctx) => {
 bot.action('change_wallet', async (ctx) => {
     await ctx.answerCbQuery();
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
+    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, withdrawKeyboard);
 });
 
 // ==========================================
@@ -353,12 +361,12 @@ bot.hears('💸 Withdraw', async (ctx) => {
         `💳 Your Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
         `📉 Minimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\n\n` +
         `✏️ Please enter the <b>amount of $DAR</b> you want to withdraw:`,
-        cancelKeyboard
+        withdrawKeyboard
     );
 });
 
 // ==========================================
-// 6. TASKS
+// 6. TASKS (With Back Button)
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -374,7 +382,7 @@ bot.hears('📋 Tasks', async (ctx) => {
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         const left = task.cycleDuration - (now - user.taskCycleStart);
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, tasksKeyboard);
     }
 
     smartSend(ctx, 
@@ -407,7 +415,7 @@ bot.action('task_visited', async (ctx) => {
         
         if (user.taskTrial === 0 || user.taskTrial === 2) {
             await updateCacheAndDb(userId, { taskTrial: 1, taskAdsCount: user.taskAdsCount + 1, taskCycleStart: user.taskAdsCount === 0 ? Date.now() : user.taskCycleStart }, true);
-            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, mainKeyboard);
+            smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, tasksKeyboard);
         } else if (user.taskTrial === 1) {
             const newBal = user.balance + task.reward;
             await updateCacheAndDb(userId, { 
@@ -417,11 +425,26 @@ bot.action('task_visited', async (ctx) => {
                 taskAdsCount: user.taskAdsCount + 1,
                 history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
             }, true);
-            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, mainKeyboard);
+            smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, tasksKeyboard);
         }
         
         spamProtection.delete(userId);
     }, 20000);
+});
+
+// Back to Menu Button
+bot.hears('🔙 Back to Menu', async (ctx) => {
+    await cleanUserMsg(ctx);
+    const user = await getUser(ctx.from.id.toString());
+    smartSend(ctx, 
+        `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
+        `👥 Referrals: <b>${user.inviteCount}</b>\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `Select an option below:`,
+        mainKeyboard
+    );
 });
 
 // ==========================================
@@ -473,7 +496,12 @@ bot.on('text', async (ctx) => {
     if (text === '🔙 Cancel') {
         await cleanUserMsg(ctx);
         userSessions.delete(userId);
-        return smartSend(ctx, 'Cancelled.', mainKeyboard);
+        const user = await getUser(userId);
+        return smartSend(ctx, 
+            `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
+            `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})`,
+            mainKeyboard
+        );
     }
 
     if (adminSession?.waitingPass) {
@@ -554,10 +582,10 @@ bot.on('text', async (ctx) => {
         const user = await getUser(userId);
 
         if (isNaN(amount) || amount < config.APP_CONFIG.minWithdrawAmount) {
-            return smartSend(ctx, `❌ <b>Invalid Amount</b>\nMinimum withdrawal is <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>. Please try again.`, cancelKeyboard);
+            return smartSend(ctx, `❌ <b>Invalid Amount</b>\nMinimum withdrawal is <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>. Please try again.`, withdrawKeyboard);
         }
         if (amount > user.balance) {
-            return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b>. Please try again.`, cancelKeyboard);
+            return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b>. Please try again.`, withdrawKeyboard);
         }
 
         userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
@@ -565,7 +593,7 @@ bot.on('text', async (ctx) => {
             `✅ Amount set to: <b>${formatAmount(amount)}</b>\n\n` +
             `📤 Now, please send your <b>BEP20 (BSC)</b> wallet address:\n` +
             `<i>Example: 0x8fB2...2067</i>`,
-            cancelKeyboard
+            withdrawKeyboard
         );
         return;
     }
@@ -573,7 +601,7 @@ bot.on('text', async (ctx) => {
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         await cleanUserMsg(ctx);
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
-            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, cancelKeyboard);
+            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, withdrawKeyboard);
         }
         
         const user = await getUser(userId);
