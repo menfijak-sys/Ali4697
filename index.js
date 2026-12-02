@@ -37,6 +37,7 @@ const userCache = new Map();
 const userSessions = new Map();
 const adminSessions = new Map();
 const spamProtection = new Map();
+const lastBotMessage = new Map(); // NEW: Tracks last bot message to delete it
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
@@ -56,11 +57,21 @@ const adminKeyboard = Markup.keyboard([
 
 const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
 
-async function safeDelete(ctx) {
-    try { 
-        await new Promise(resolve => setTimeout(resolve, 300));
-        await ctx.deleteMessage(); 
-    } catch (e) {}
+// NEW: Improved safe delete to avoid stacking
+async function cleanChat(ctx) {
+    const userId = ctx.from.id.toString();
+    // Delete user's message
+    try { await ctx.deleteMessage(); } catch (e) {}
+    // Delete bot's last message
+    if (lastBotMessage.has(userId)) {
+        try { await ctx.telegram.deleteMessage(ctx.chat.id, lastBotMessage.get(userId)); } catch (e) {}
+    }
+}
+
+async function sendMessage(ctx, text, keyboard) {
+    const userId = ctx.from.id.toString();
+    const msg = await ctx.replyWithHTML(text, keyboard);
+    lastBotMessage.set(userId, msg.message_id);
 }
 
 async function getUser(userId) {
@@ -95,25 +106,11 @@ async function checkMembership(userId) {
     } catch (e) { return false; }
 }
 
-async function incrementUserCounter() {
-    if (!db) return;
-    const counterRef = db.collection('stats').doc('counters');
-    try {
-        await counterRef.set({ totalUsers: admin.firestore.FieldValue.increment(1) }, { merge: true });
-    } catch (e) { console.error('Counter error:', e); }
-}
-
-async function notifyAdminNewUser(firstName, username, userId) {
-    if (!ADMIN_ID) return;
-    const text = `👤 <b>New User Registered!</b>\n\nName: ${escapeHtml(firstName)}\nUsername: @${username || 'None'}\nID: <code>${userId}</code>`;
-    bot.telegram.sendMessage(ADMIN_ID, text, { parse_mode: 'HTML' }).catch(()=>{});
-}
-
 // ==========================================
 // 3. START COMMAND
 // ==========================================
 bot.start(async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const userId = ctx.from.id.toString();
     const referrerId = ctx.startPayload;
     let user = await getUser(userId);
@@ -129,8 +126,11 @@ bot.start(async (ctx) => {
         if (db) await db.collection('users').doc(userId).set(user);
         userCache.set(userId, user);
         
-        await incrementUserCounter();
-        await notifyAdminNewUser(ctx.from.first_name, ctx.from.username, userId);
+        if (db) await db.collection('stats').doc('counters').set({ totalUsers: admin.firestore.FieldValue.increment(1) }, { merge: true });
+        
+        if (ADMIN_ID) {
+            bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(()=>{});
+        }
 
         if (referrerId && referrerId !== userId) {
             const refUser = await getUser(referrerId);
@@ -145,10 +145,9 @@ bot.start(async (ctx) => {
         }
     }
 
-    const isMember = await checkMembership(userId);
-    if (isMember) {
+    if (await checkMembership(userId)) {
         await updateCacheAndDb(userId, { isVerified: true }, true);
-        return ctx.replyWithHTML(
+        return sendMessage(ctx, 
             `👋 Welcome back, <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
             `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
@@ -162,7 +161,7 @@ bot.start(async (ctx) => {
     const buttons = config.REQUIRED_CHANNELS.map(ch => [Markup.button.url(`📢 Join ${ch.name}`, `https://t.me/${ch.username.replace('@','')}`)]);
     buttons.push([Markup.button.callback('✅ Verify Membership', 'verify_user')]);
 
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `🌟 <b>Welcome to DAR Open Network Airdrop!</b> 🌟\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `💰 Token Price: <b>1 $DAR ≈ $0.217</b>\n` +
@@ -182,9 +181,9 @@ bot.start(async (ctx) => {
 // 4. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const user = await getUser(ctx.from.id.toString());
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `🆔 ID: <code>${user.userId}</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -195,10 +194,27 @@ bot.hears('💰 Balance', async (ctx) => {
     );
 });
 
+bot.hears('📜 History', async (ctx) => {
+    await cleanChat(ctx);
+    const user = await getUser(ctx.from.id.toString());
+    const hist = user.history || [];
+    
+    if (hist.length === 0) return sendMessage(ctx, '📭 <b>No transactions found.</b>', mainKeyboard);
+
+    let text = `📜 <b>Transaction History</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
+    hist.slice(0, 5).forEach(tx => {
+        const date = new Date(tx.date).toLocaleDateString();
+        const icon = tx.amount > 0 ? '🟢' : '🔴';
+        text += `${icon} ${tx.type}: <b>${formatAmount(tx.amount)}</b> (${date})\n`;
+    });
+    
+    sendMessage(ctx, text, mainKeyboard);
+});
+
 bot.hears('🔗 Referral', async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
         `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!`,
@@ -207,9 +223,9 @@ bot.hears('🔗 Referral', async (ctx) => {
 });
 
 bot.hears('⚙️ Settings', async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const user = await getUser(ctx.from.id.toString());
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Current Wallet:\n<code>${user.walletAddress || 'Not set'}</code>\n\n` +
         `🔐 Status: ${user.isVerified ? 'Verified ✅' : 'Not Verified ❌'}`,
@@ -219,36 +235,35 @@ bot.hears('⚙️ Settings', async (ctx) => {
 
 bot.action('change_wallet', async (ctx) => {
     await ctx.answerCbQuery();
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    ctx.replyWithHTML(`💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
+    sendMessage(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, cancelKeyboard);
 });
 
 // ==========================================
-// 5. WITHDRAWAL FLOW (FIXED - 3 STEPS)
+// 5. WITHDRAWAL FLOW
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const userId = ctx.from.id.toString();
     const user = await getUser(userId);
     
     if (!(await checkMembership(userId))) {
-        return ctx.replyWithHTML(`⚠️ <b>Access Denied</b>\nJoin all channels to withdraw.`, Markup.inlineKeyboard([[Markup.button.callback('Verify Now', 'verify_user')]]));
+        return sendMessage(ctx, `⚠️ <b>Access Denied</b>\nJoin all channels to withdraw.`, Markup.inlineKeyboard([[Markup.button.callback('Verify Now', 'verify_user')]]));
     }
 
     const now = Date.now();
     if (now - user.lastWithdrawAt < config.APP_CONFIG.withdrawCooldown) {
         const left = config.APP_CONFIG.withdrawCooldown - (now - user.lastWithdrawAt);
-        return ctx.replyWithHTML(`⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
+        return sendMessage(ctx, `⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
     }
 
     if (user.balance < config.APP_CONFIG.minWithdrawAmount) {
-        return ctx.replyWithHTML(`❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\nYour Balance: <b>${formatAmount(user.balance)}</b>`, mainKeyboard);
+        return sendMessage(ctx, `❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\nYour Balance: <b>${formatAmount(user.balance)}</b>`, mainKeyboard);
     }
 
-    // STEP 1: Ask for Amount
     userSessions.set(userId, { action: 'awaiting_amount' });
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `💸 <b>Withdrawal Request</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Your Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
         `📉 Minimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\n\n` +
@@ -258,10 +273,10 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 6. TASKS
+// 6. TASKS (Fixed 20-second timer)
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     const userId = ctx.from.id.toString();
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
@@ -274,10 +289,10 @@ bot.hears('📋 Tasks', async (ctx) => {
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         const left = task.cycleDuration - (now - user.taskCycleStart);
-        return ctx.replyWithHTML(`⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
+        return sendMessage(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
     }
 
-    ctx.replyWithHTML(
+    sendMessage(ctx, 
         `📋 <b>Ad Task</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `🎁 Reward: <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)})\n` +
         `📊 Progress: ${user.taskAdsCount}/5\n\n` +
@@ -289,30 +304,39 @@ bot.hears('📋 Tasks', async (ctx) => {
 
 bot.action('task_visited', async (ctx) => {
     const userId = ctx.from.id.toString();
+    
+    // Anti-Spam Check
     if (spamProtection.has(userId) && Date.now() - spamProtection.get(userId) < 20000) {
-        return ctx.answerCbQuery('⏳ Please wait...', { show_alert: true });
+        return ctx.answerCbQuery('⏳ Please wait, verifying your previous click...', { show_alert: true });
     }
     spamProtection.set(userId, Date.now());
+    
     await ctx.answerCbQuery('Verifying...');
-    await safeDelete(ctx);
+    await cleanChat(ctx);
     
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
     
-    ctx.replyWithHTML(`⏳ <b>Verifying visit...</b>`);
+    sendMessage(ctx, `⏳ <b>Verifying visit...</b>`);
 
+    // REAL 20 SECONDS WAIT
     setTimeout(async () => {
         user = await getUser(userId);
+        
+        // First attempt fails
         if (user.taskTrial === 0 || user.taskTrial === 2) {
             await updateCacheAndDb(userId, { taskTrial: 1, taskAdsCount: user.taskAdsCount + 1, taskCycleStart: user.taskAdsCount === 0 ? Date.now() : user.taskCycleStart }, true);
-            ctx.replyWithHTML(`❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, mainKeyboard);
-        } else if (user.taskTrial === 1) {
+            sendMessage(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "Tasks" to try again.`, mainKeyboard);
+        } 
+        // Second attempt succeeds
+        else if (user.taskTrial === 1) {
             const newBal = user.balance + task.reward;
             await updateCacheAndDb(userId, { balance: newBal, totalEarned: user.totalEarned + task.reward, taskTrial: 2, taskAdsCount: user.taskAdsCount + 1 }, true);
-            ctx.replyWithHTML(`✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, mainKeyboard);
+            sendMessage(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, mainKeyboard);
         }
+        
         spamProtection.delete(userId);
-    }, 2000);
+    }, 20000); // 20 seconds
 });
 
 // ==========================================
@@ -444,15 +468,14 @@ bot.on('text', async (ctx) => {
         const user = await getUser(userId);
 
         if (isNaN(amount) || amount < config.APP_CONFIG.minWithdrawAmount) {
-            return ctx.replyWithHTML(`❌ <b>Invalid Amount</b>\nMinimum withdrawal is <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>. Please try again.`);
+            return sendMessage(ctx, `❌ <b>Invalid Amount</b>\nMinimum withdrawal is <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>. Please try again.`, cancelKeyboard);
         }
         if (amount > user.balance) {
-            return ctx.replyWithHTML(`❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b>. Please try again.`);
+            return sendMessage(ctx, `❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b>. Please try again.`, cancelKeyboard);
         }
 
-        // Step 2: Amount OK, Ask for Wallet
         userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
-        ctx.replyWithHTML(
+        sendMessage(ctx, 
             `✅ Amount set to: <b>${formatAmount(amount)}</b>\n\n` +
             `📤 Now, please send your <b>BEP20 (BSC)</b> wallet address:\n` +
             `<i>Example: 0x8fB2...2067</i>`,
@@ -463,17 +486,16 @@ bot.on('text', async (ctx) => {
 
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
-            return ctx.replyWithHTML(`❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`);
+            return sendMessage(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, cancelKeyboard);
         }
         
         const user = await getUser(userId);
         if (session.action === 'awaiting_wallet_update') {
             await updateCacheAndDb(userId, { walletAddress: text }, true);
             userSessions.delete(userId);
-            return ctx.replyWithHTML(`✅ Wallet updated successfully!`, mainKeyboard);
+            return sendMessage(ctx, `✅ Wallet updated successfully!`, mainKeyboard);
         }
 
-        // Final Step: Process Withdrawal
         const amount = session.amount;
         await updateCacheAndDb(userId, { 
             balance: user.balance - amount, 
@@ -488,7 +510,7 @@ bot.on('text', async (ctx) => {
             bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML' }).catch(()=>{});
         }
 
-        ctx.replyWithHTML(
+        sendMessage(ctx, 
             `✅ <b>Withdrawal Submitted!</b>\n\n` +
             `💸 Amount: <b>${formatAmount(amount)}</b>\n` +
             `💳 Wallet: <code>${text}</code>\n\n` +
