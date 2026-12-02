@@ -56,7 +56,6 @@ const adminKeyboard = Markup.keyboard([
 
 const cancelKeyboard = Markup.keyboard([['🔙 Cancel']]).resize();
 
-// Helper to delete previous bot message to keep chat clean
 async function safeDelete(ctx) {
     try { await ctx.deleteMessage(); } catch (e) {}
 }
@@ -84,7 +83,20 @@ async function updateCacheAndDb(userId, data, immediate = false) {
 }
 
 // ==========================================
-// 3. SMART COUNTER & NOTIFICATIONS
+// 3. MISSING FUNCTION FIXED HERE
+// ==========================================
+async function checkMembership(userId) {
+    try {
+        for (const ch of config.REQUIRED_CHANNELS) {
+            const member = await bot.telegram.getChatMember(ch.username, userId);
+            if (!['member', 'administrator', 'creator'].includes(member.status)) return false;
+        }
+        return true;
+    } catch (e) { return false; }
+}
+
+// ==========================================
+// 4. SMART COUNTER & NOTIFICATIONS
 // ==========================================
 async function incrementUserCounter() {
     if (!db) return;
@@ -101,7 +113,7 @@ async function notifyAdminNewUser(firstName, username, userId) {
 }
 
 // ==========================================
-// 4. START COMMAND
+// 5. START COMMAND
 // ==========================================
 bot.start(async (ctx) => {
     await safeDelete(ctx);
@@ -170,7 +182,7 @@ bot.start(async (ctx) => {
 });
 
 // ==========================================
-// 5. MENU HANDLERS
+// 6. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
     await safeDelete(ctx);
@@ -215,7 +227,7 @@ bot.action('change_wallet', async (ctx) => {
 });
 
 // ==========================================
-// 6. WITHDRAWAL
+// 7. WITHDRAWAL
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
     await safeDelete(ctx);
@@ -246,7 +258,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 7. TASKS
+// 8. TASKS
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await safeDelete(ctx);
@@ -304,7 +316,7 @@ bot.action('task_visited', async (ctx) => {
 });
 
 // ==========================================
-// 8. ADMIN & BROADCAST
+// 9. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -337,7 +349,7 @@ async function startBroadcast(adminId, messageObj) {
 }
 
 // ==========================================
-// 9. TEXT HANDLER
+// 10. TEXT HANDLER
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -350,7 +362,6 @@ bot.on('text', async (ctx) => {
         return ctx.reply('Cancelled.', mainKeyboard);
     }
 
-    // Admin Flow
     if (adminSession?.waitingPass) {
         if (text === ADMIN_PASSWORD) {
             adminSessions.set(userId, { loggedIn: true });
@@ -413,7 +424,6 @@ bot.on('text', async (ctx) => {
         return ctx.reply('❌ Invalid format. Use: ID Amount', adminKeyboard);
     }
 
-    // User Sessions
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
             return ctx.replyWithHTML(`❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`);
@@ -426,7 +436,6 @@ bot.on('text', async (ctx) => {
             return ctx.replyWithHTML(`✅ Wallet updated successfully!`, mainKeyboard);
         }
 
-        // Process Withdrawal
         const amount = config.APP_CONFIG.minWithdrawAmount;
         await updateCacheAndDb(userId, { balance: user.balance - amount, lastWithdrawAt: Date.now(), walletAddress: text, withdrawCount: (user.withdrawCount || 0) + 1 }, true);
         userSessions.delete(userId);
@@ -454,7 +463,7 @@ bot.on('text', async (ctx) => {
 });
 
 // ==========================================
-// 10. SERVER
+// 11. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
