@@ -44,44 +44,47 @@ const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
 const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
 
+// الدالة المساعدة لإنشاء الأزرار الثابتة
+const kb = (rows) => Markup.keyboard(rows).resize().persistent();
+
 // Keyboards
-const mainKeyboard = Markup.keyboard([
+const mainKeyboard = kb([
     ['💰 Balance', '📋 Tasks'],
     ['🔗 Referral', '💸 Withdraw'],
     ['📜 History', '⚙️ Settings']
-]).resize();
+]);
 
-const tasksKeyboard = Markup.keyboard([
+const tasksKeyboard = kb([
     ['👁️ Visit Ad', '🔙 Back to Menu']
-]).resize();
+]);
 
-const verifyVisitKeyboard = Markup.keyboard([
+const verifyVisitKeyboard = kb([
     ['✅ Verify Visit'],
     ['🔙 Back to Menu']
-]).resize();
+]);
 
-const settingsKeyboard = Markup.keyboard([
+const settingsKeyboard = kb([
     ['💾 Save/Change Wallet', '🔙 Back to Menu']
-]).resize();
+]);
 
-const backKeyboard = Markup.keyboard([
+const backKeyboard = kb([
     ['🔙 Back to Menu']
-]).resize();
+]);
 
-const withdrawKeyboard = Markup.keyboard([
+const withdrawKeyboard = kb([
     ['🔙 Cancel']
-]).resize();
+]);
 
-const adminKeyboard = Markup.keyboard([
+const adminKeyboard = kb([
     ['📊 Statistics', '👥 Find User'],
     ['💵 Add Balance', '📢 Broadcast'],
     ['🔙 Exit Admin']
-]).resize();
+]);
 
-const verifyKeyboard = Markup.keyboard([
+const verifyKeyboard = kb([
     ['✅ Verify Membership'],
     ['🔙 Back to Menu']
-]).resize();
+]);
 
 // Utils
 async function sendTracked(chatId, text, keyboard) {
@@ -101,7 +104,6 @@ async function sendTracked(chatId, text, keyboard) {
 
 const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
 
-// دالة لحذف رسالة المستخدم (لإخفاء لوحة المفاتيح)
 async function cleanUserMsg(ctx) {
     try { await ctx.deleteMessage(); } catch (e) {}
 }
@@ -516,7 +518,7 @@ bot.hears('✅ Verify Visit', async (ctx) => {
 });
 
 // ==========================================
-// 8. BACK TO MENU (RESTORED)
+// 8. BACK TO MENU
 // ==========================================
 bot.hears('🔙 Back to Menu', async (ctx) => {
     await cleanUserMsg(ctx);
