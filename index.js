@@ -44,10 +44,9 @@ const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
 const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
 
-// الدالة المساعدة لإنشاء الأزرار الثابتة
+// Keyboards (Persistent as requested)
 const kb = (rows) => Markup.keyboard(rows).resize().persistent();
 
-// Keyboards
 const mainKeyboard = kb([
     ['💰 Balance', '📋 Tasks'],
     ['🔗 Referral', '💸 Withdraw'],
@@ -258,7 +257,6 @@ bot.use(async (ctx, next) => {
         return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
     }
 
-    // Clear sessions if user clicks a main menu button
     const menuButtons = ['💰 Balance', '📋 Tasks', '🔗 Referral', '💸 Withdraw', '📜 History', '⚙️ Settings', '🔙 Back to Menu'];
     if (menuButtons.includes(text)) {
         userSessions.delete(id);
@@ -316,8 +314,7 @@ bot.hears('✅ Verify Membership', async (ctx) => {
     verifyingUsers.add(userId);
 
     await cleanUserMsg(ctx);
-    await smartSend(ctx, '⏳ Checking...', backKeyboard);
-    
+    // Removed intermediate "Checking..." message to prevent keyboard popup
     try {
         const missing = await getMissingChannels(userId);
         
