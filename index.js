@@ -44,48 +44,45 @@ const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
 const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
 
-// ==========================================
-// 3. INLINE KEYBOARDS (NO TEXT KEYBOARDS)
-// ==========================================
-const mainButtons = [
-    [Markup.button.callback('💰 Balance', 'menu_balance'), Markup.button.callback('📋 Tasks', 'menu_tasks')],
-    [Markup.button.callback('🔗 Referral', 'menu_referral'), Markup.button.callback('💸 Withdraw', 'menu_withdraw')],
-    [Markup.button.callback('📜 History', 'menu_history'), Markup.button.callback('⚙️ Settings', 'menu_settings')]
-];
-const mainKeyboard = Markup.inlineKeyboard(mainButtons);
+// Keyboards (Persistent as requested)
+const kb = (rows) => Markup.keyboard(rows).resize().persistent();
 
-const tasksButtons = [
-    [Markup.button.callback('👁️ Visit Ad', 'task_visit'), Markup.button.callback('🔙 Back to Menu', 'menu_main')]
-];
-const tasksKeyboard = Markup.inlineKeyboard(tasksButtons);
-
-const verifyVisitButtons = [
-    [Markup.button.callback('✅ Verify Visit', 'task_verify'), Markup.button.callback('🔙 Back to Menu', 'menu_main')]
-];
-const verifyVisitKeyboard = Markup.inlineKeyboard(verifyVisitButtons);
-
-const settingsButtons = [
-    [Markup.button.callback('💾 Save/Change Wallet', 'settings_wallet'), Markup.button.callback('🔙 Back to Menu', 'menu_main')]
-];
-const settingsKeyboard = Markup.inlineKeyboard(settingsButtons);
-
-const backKeyboard = Markup.inlineKeyboard([
-    [Markup.button.callback('🔙 Back to Menu', 'menu_main')]
+const mainKeyboard = kb([
+    ['💰 Balance', '📋 Tasks'],
+    ['🔗 Referral', '💸 Withdraw'],
+    ['📜 History', '⚙️ Settings']
 ]);
 
-const withdrawKeyboard = Markup.inlineKeyboard([
-    [Markup.button.callback('🔙 Cancel', 'menu_main')]
+const tasksKeyboard = kb([
+    ['👁️ Visit Ad', '🔙 Back to Menu']
 ]);
 
-const verifyKeyboard = Markup.inlineKeyboard([
-    [Markup.button.callback('✅ Verify Membership', 'verify_membership')],
-    [Markup.button.callback('🔙 Back to Menu', 'menu_main')]
+const verifyVisitKeyboard = kb([
+    ['✅ Verify Visit'],
+    ['🔙 Back to Menu']
 ]);
 
-const adminKeyboard = Markup.inlineKeyboard([
-    [Markup.button.callback('📊 Statistics', 'admin_stats'), Markup.button.callback('👥 Find User', 'admin_find')],
-    [Markup.button.callback('💵 Add Balance', 'admin_add'), Markup.button.callback('📢 Broadcast', 'admin_broadcast')],
-    [Markup.button.callback('🔙 Exit Admin', 'menu_main')]
+const settingsKeyboard = kb([
+    ['💾 Save/Change Wallet', '🔙 Back to Menu']
+]);
+
+const backKeyboard = kb([
+    ['🔙 Back to Menu']
+]);
+
+const withdrawKeyboard = kb([
+    ['🔙 Cancel']
+]);
+
+const adminKeyboard = kb([
+    ['📊 Statistics', '👥 Find User'],
+    ['💵 Add Balance', '📢 Broadcast'],
+    ['🔙 Exit Admin']
+]);
+
+const verifyKeyboard = kb([
+    ['✅ Verify Membership'],
+    ['🔙 Back to Menu']
 ]);
 
 // Utils
@@ -105,20 +102,6 @@ async function sendTracked(chatId, text, keyboard) {
 }
 
 const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
-
-// Edit a message (for inline keyboards)
-async function editTracked(ctx, text, keyboard) {
-    try {
-        await ctx.editMessageText(text, {
-            parse_mode: 'HTML',
-            disable_web_page_preview: true,
-            ...(keyboard || {})
-        });
-    } catch (e) {
-        // If edit fails (message too old), send new
-        smartSend(ctx, text, keyboard);
-    }
-}
 
 async function cleanUserMsg(ctx) {
     try { await ctx.deleteMessage(); } catch (e) {}
@@ -243,6 +226,45 @@ async function completeVerification(ctx, userId) {
 }
 
 // ==========================================
+// 3. SECURITY MIDDLEWARE (THE SHIELD)
+// ==========================================
+bot.use(async (ctx, next) => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return next();
+    
+    const id = ctx.from.id.toString();
+    const text = ctx.message?.text || '';
+    
+    if (id === ADMIN_ID || text.startsWith('/start')) return next();
+
+    const user = await getUser(id);
+    
+    if (!user) {
+        return smartSend(ctx, 'Please send /start first.', mainKeyboard);
+    }
+
+    if (!user.isVerified) {
+        if (text === '✅ Verify Membership') return next();
+        
+        if (text === '🔙 Back to Menu') {
+            await cleanUserMsg(ctx);
+            const msg = await getVerificationMessage(id, ctx.from.first_name);
+            return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
+        }
+
+        await cleanUserMsg(ctx);
+        const msg = await getVerificationMessage(id, ctx.from.first_name);
+        return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
+    }
+
+    const menuButtons = ['💰 Balance', '📋 Tasks', '🔗 Referral', '💸 Withdraw', '📜 History', '⚙️ Settings', '🔙 Back to Menu'];
+    if (menuButtons.includes(text)) {
+        userSessions.delete(id);
+    }
+
+    return next();
+});
+
+// ==========================================
 // 4. START COMMAND & VERIFY ACTION
 // ==========================================
 bot.start(async (ctx) => {
@@ -282,31 +304,39 @@ bot.start(async (ctx) => {
     smartSend(ctx, verifyMsg, verifyKeyboard);
 });
 
-bot.action('verify_membership', async (ctx) => {
+bot.hears('✅ Verify Membership', async (ctx) => {
     const userId = ctx.from.id.toString();
-    await ctx.answerCbQuery('⏳ Checking...').catch(() => {});
     
+    if (verifyingUsers.has(userId)) {
+        return ctx.reply('⏳ Please wait...');
+    }
+    verifyingUsers.add(userId);
+
+    await cleanUserMsg(ctx);
     try {
         const missing = await getMissingChannels(userId);
         
         if (missing.length > 0) {
-            return ctx.answerCbQuery('❌ Please join all channels first', { show_alert: true });
+            const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
+            smartSend(ctx, `⚠️ You still need to join the missing channels.\n\n${verifyMsg}`, verifyKeyboard);
+        } else {
+            await completeVerification(ctx, userId);
         }
-        
-        await completeVerification(ctx, userId);
     } catch (e) {
         console.error('Verify error:', e);
-        ctx.reply('⚠️ Error verifying, please try again.').catch(() => {});
+        smartSend(ctx, '⚠️ Error verifying, please try again.', verifyKeyboard);
+    } finally {
+        verifyingUsers.delete(userId);
     }
 });
 
 // ==========================================
-// 5. MENU HANDLERS (INLINE)
+// 5. MENU HANDLERS
 // ==========================================
-bot.action('menu_balance', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('💰 Balance', async (ctx) => {
+    await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
-    await smartSend(ctx, 
+    smartSend(ctx, 
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `🆔 ID: <code>${user.userId}</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -317,8 +347,8 @@ bot.action('menu_balance', async (ctx) => {
     );
 });
 
-bot.action('menu_history', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('📜 History', async (ctx) => {
+    await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     const hist = user.history || [];
     
@@ -334,8 +364,8 @@ bot.action('menu_history', async (ctx) => {
     smartSend(ctx, text, mainKeyboard);
 });
 
-bot.action('menu_referral', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('🔗 Referral', async (ctx) => {
+    await cleanUserMsg(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
     smartSend(ctx, 
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
@@ -345,8 +375,8 @@ bot.action('menu_referral', async (ctx) => {
     );
 });
 
-bot.action('menu_settings', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('⚙️ Settings', async (ctx) => {
+    await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     smartSend(ctx, 
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
@@ -356,17 +386,17 @@ bot.action('menu_settings', async (ctx) => {
     );
 });
 
-bot.action('settings_wallet', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('💾 Save/Change Wallet', async (ctx) => {
+    await cleanUserMsg(ctx);
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, withdrawKeyboard);
+    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, backKeyboard);
 });
 
 // ==========================================
 // 6. WITHDRAWAL
 // ==========================================
-bot.action('menu_withdraw', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('💸 Withdraw', async (ctx) => {
+    await cleanUserMsg(ctx);
     const userId = ctx.from.id.toString();
     const user = await getUser(userId);
     
@@ -378,11 +408,11 @@ bot.action('menu_withdraw', async (ctx) => {
     const now = Date.now();
     if (now - user.lastWithdrawAt < config.APP_CONFIG.withdrawCooldown) {
         const left = config.APP_CONFIG.withdrawCooldown - (now - user.lastWithdrawAt);
-        return smartSend(ctx, `⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, backKeyboard);
+        return smartSend(ctx, `⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
     }
 
     if (user.balance < config.APP_CONFIG.minWithdrawAmount) {
-        return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\nYour Balance: <b>${formatAmount(user.balance)}</b>`, backKeyboard);
+        return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\nYour Balance: <b>${formatAmount(user.balance)}</b>`, mainKeyboard);
     }
 
     userSessions.set(userId, { action: 'awaiting_amount' });
@@ -398,8 +428,8 @@ bot.action('menu_withdraw', async (ctx) => {
 // ==========================================
 // 7. TASKS
 // ==========================================
-bot.action('menu_tasks', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('📋 Tasks', async (ctx) => {
+    await cleanUserMsg(ctx);
     const userId = ctx.from.id.toString();
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
@@ -412,7 +442,7 @@ bot.action('menu_tasks', async (ctx) => {
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         const left = task.cycleDuration - (now - user.taskCycleStart);
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, backKeyboard);
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, tasksKeyboard);
     }
 
     smartSend(ctx, 
@@ -425,18 +455,18 @@ bot.action('menu_tasks', async (ctx) => {
     );
 });
 
-bot.action('task_visit', async (ctx) => {
-    await ctx.answerCbQuery();
+bot.hears('👁️ Visit Ad', async (ctx) => {
     const userId = ctx.from.id.toString();
     const user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
     
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
-        return ctx.answerCbQuery('⏰ Limit Reached', { show_alert: true });
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>`, tasksKeyboard);
     }
 
     await updateCacheAndDb(userId, { visitStartedAt: Date.now() }, true);
 
+    await cleanUserMsg(ctx);
     smartSend(ctx, 
         `🔗 <a href="${task.url}">Click here to visit the ad</a>\n\n` +
         `⏳ Wait 20 seconds, then click "Verify Visit" in the menu below.`,
@@ -444,20 +474,21 @@ bot.action('task_visit', async (ctx) => {
     );
 });
 
-bot.action('task_verify', async (ctx) => {
-    await ctx.answerCbQuery('⏳ Verifying...');
+bot.hears('✅ Verify Visit', async (ctx) => {
     const userId = ctx.from.id.toString();
+    await cleanUserMsg(ctx);
+    
     let user = await getUser(userId);
     const task = config.TASKS_CONFIG.visitAd;
     const now = Date.now();
 
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
-        return ctx.answerCbQuery('⏰ Limit Reached', { show_alert: true });
+        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait for the cooldown.`, tasksKeyboard);
     }
 
     const elapsed = now - (user.visitStartedAt || 0);
     if (!user.visitStartedAt || elapsed < 20000) {
-        return ctx.answerCbQuery('⏳ Please wait 20 seconds after opening the ad.', { show_alert: true });
+        return smartSend(ctx, `⏳ <b>Wait!</b>\nYou must open the ad first and stay for 20 seconds.\n\nClick "👁️ Visit Ad" to start.`, tasksKeyboard);
     }
 
     if (user.taskTrial === 0 || user.taskTrial === 2) {
@@ -481,9 +512,11 @@ bot.action('task_verify', async (ctx) => {
     }
 });
 
-// Back to Menu
-bot.action('menu_main', async (ctx) => {
-    await ctx.answerCbQuery();
+// ==========================================
+// 8. BACK TO MENU
+// ==========================================
+bot.hears('🔙 Back to Menu', async (ctx) => {
+    await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
     
     if (!user.isVerified) {
@@ -503,7 +536,7 @@ bot.action('menu_main', async (ctx) => {
 });
 
 // ==========================================
-// 8. ADMIN & BROADCAST
+// 9. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -539,36 +572,8 @@ async function startBroadcast(adminId, messageObj) {
     bot.telegram.editMessageText(adminId, statusMsg.message_id, null, `✅ <b>Broadcast Complete!</b>\nSent to ${success} users.`, { parse_mode: 'HTML' });
 }
 
-// Admin Actions
-bot.action('admin_stats', async (ctx) => {
-    await ctx.answerCbQuery();
-    if (db) {
-        const doc = await db.collection('stats').doc('counters').get();
-        const count = doc.exists ? doc.data().totalUsers : 0;
-        return smartSend(ctx, `📊 <b>Total Users:</b> ${count}`, adminKeyboard);
-    }
-});
-
-bot.action('admin_find', async (ctx) => {
-    await ctx.answerCbQuery();
-    adminSessions.set(ctx.from.id.toString(), { loggedIn: true, findUser: true });
-    smartSend(ctx, `👤 Send User ID:`, adminKeyboard);
-});
-
-bot.action('admin_add', async (ctx) => {
-    await ctx.answerCbQuery();
-    adminSessions.set(ctx.from.id.toString(), { loggedIn: true, addBalance: true });
-    smartSend(ctx, `💵 Send User ID and Amount (Example: 123456789 50):`, adminKeyboard);
-});
-
-bot.action('admin_broadcast', async (ctx) => {
-    await ctx.answerCbQuery();
-    adminSessions.set(ctx.from.id.toString(), { loggedIn: true, waitingBroadcast: true });
-    smartSend(ctx, `📢 Send your message (Text or Image + Caption):`, adminKeyboard);
-});
-
 // ==========================================
-// 9. TEXT HANDLER (SESSIONS)
+// 10. TEXT HANDLER (SESSIONS)
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -590,20 +595,54 @@ bot.on('text', async (ctx) => {
     if (adminSession?.waitingPass) {
         if (text === ADMIN_PASSWORD) {
             adminSessions.set(userId, { loggedIn: true });
-            return smartSend(ctx, `✅ <b>Welcome Admin</b>`, adminKeyboard);
+            return ctx.replyWithHTML(`✅ <b>Welcome Admin</b>`, adminKeyboard);
         } else {
             adminSessions.delete(userId);
-            return smartSend(ctx, '❌ Wrong password.', mainKeyboard);
+            return ctx.reply('❌ Wrong password.');
         }
+    }
+
+    if (adminSession?.loggedIn) {
+        if (text === '🔙 Exit Admin') { adminSessions.delete(userId); return ctx.reply('Exited.', mainKeyboard); }
+        if (text === '📢 Broadcast') {
+            adminSessions.set(userId, { loggedIn: true, waitingBroadcast: true });
+            return ctx.replyWithHTML(`📢 Send your message (Text or Image + Caption):`);
+        }
+        if (text === '👥 Find User') {
+            adminSessions.set(userId, { loggedIn: true, findUser: true });
+            return ctx.replyWithHTML(`👤 Send User ID:`);
+        }
+        if (text === '💵 Add Balance') {
+            adminSessions.set(userId, { loggedIn: true, addBalance: true });
+            return ctx.replyWithHTML(`💵 Send User ID and Amount (Example: 123456789 50):`);
+        }
+        if (text === '📊 Statistics') {
+            if (db) {
+                const doc = await db.collection('stats').doc('counters').get();
+                const count = doc.exists ? doc.data().totalUsers : 0;
+                return ctx.replyWithHTML(`📊 <b>Total Users:</b> ${count}`, adminKeyboard);
+            }
+        }
+    }
+
+    if (adminSession?.waitingBroadcast) {
+        adminSessions.set(userId, { loggedIn: true });
+        if (ctx.message.photo) {
+            const photo = ctx.message.photo[ctx.message.photo.length - 1].file_id;
+            startBroadcast(userId, { photo, caption: ctx.message.caption || '' });
+        } else {
+            startBroadcast(userId, { text });
+        }
+        return;
     }
 
     if (adminSession?.findUser) {
         const target = await getUser(text);
         adminSessions.set(userId, { loggedIn: true });
         if (target) {
-            return smartSend(ctx, `👤 <b>User Found:</b>\nName: ${target.firstName}\nID: <code>${target.userId}</code>\nBalance: ${formatAmount(target.balance)}\nReferrals: ${target.inviteCount}\nWallet: <code>${target.walletAddress || 'None'}</code>`, adminKeyboard);
+            return ctx.replyWithHTML(`👤 <b>User Found:</b>\nName: ${target.firstName}\nID: <code>${target.userId}</code>\nBalance: ${formatAmount(target.balance)}\nReferrals: ${target.inviteCount}\nWallet: <code>${target.walletAddress || 'None'}</code>`, adminKeyboard);
         } else {
-            return smartSend(ctx, `❌ User not found.`, adminKeyboard);
+            return ctx.reply(`❌ User not found.`, adminKeyboard);
         }
     }
 
@@ -616,22 +655,13 @@ bot.on('text', async (ctx) => {
             if (target) {
                 await updateCacheAndDb(targetId, { balance: target.balance + amount }, true);
                 adminSessions.set(userId, { loggedIn: true });
+                
                 bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b>`, { parse_mode: 'HTML' }).catch(()=>{});
-                return smartSend(ctx, `✅ Added ${amount} D to user ${targetId}. User notified.`, adminKeyboard);
+                
+                return ctx.reply(`✅ Added ${amount} D to user ${targetId}. User notified.`, adminKeyboard);
             }
         }
-        return smartSend(ctx, '❌ Invalid format. Use: ID Amount', adminKeyboard);
-    }
-
-    if (adminSession?.waitingBroadcast) {
-        adminSessions.set(userId, { loggedIn: true });
-        if (ctx.message.photo) {
-            const photo = ctx.message.photo[ctx.message.photo.length - 1].file_id;
-            startBroadcast(userId, { photo, caption: ctx.message.caption || '' });
-        } else {
-            startBroadcast(userId, { text });
-        }
-        return;
+        return ctx.reply('❌ Invalid format. Use: ID Amount', adminKeyboard);
     }
 
     if (session?.action === 'awaiting_amount') {
@@ -659,7 +689,7 @@ bot.on('text', async (ctx) => {
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         await cleanUserMsg(ctx);
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
-            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, withdrawKeyboard);
+            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, backKeyboard);
         }
         
         const user = await getUser(userId);
@@ -703,9 +733,11 @@ bot.on('text', async (ctx) => {
     }
 });
 
+// Handle Photos for Broadcast
 bot.on('photo', async (ctx) => {
     const userId = ctx.from.id.toString();
     const adminSession = adminSessions.get(userId);
+    
     if (adminSession?.loggedIn && adminSession?.waitingBroadcast) {
         adminSessions.set(userId, { loggedIn: true });
         const photo = ctx.message.photo[ctx.message.photo.length - 1].file_id;
@@ -713,10 +745,11 @@ bot.on('photo', async (ctx) => {
     }
 });
 
+// Catch all errors
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 10. SERVER
+// 11. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
@@ -729,24 +762,28 @@ app.get('/', async (req, res) => {
             totalUsers = doc.exists ? doc.data().totalUsers : 0;
         }
     } catch (e) {}
+
     res.send(`
         <!DOCTYPE html>
         <html lang="en">
         <head>
             <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>DAR Open Network Airdrop</title>
             <style>
-                body { font-family: 'Segoe UI', sans-serif; background-color: #0f172a; color: #fff; text-align: center; padding: 50px 20px; }
-                .card { background: #1e293b; max-width: 500px; margin: auto; padding: 40px; border-radius: 16px; }
-                h1 { color: #38bdf8; }
+                body { font-family: 'Segoe UI', sans-serif; background-color: #0f172a; color: #fff; text-align: center; padding: 50px 20px; margin: 0; }
+                .card { background: #1e293b; max-width: 500px; margin: auto; padding: 40px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+                h1 { color: #38bdf8; margin-bottom: 10px; }
                 .status { color: #22c55e; font-weight: bold; font-size: 20px; margin: 20px 0; }
-                .counter { font-size: 36px; font-weight: bold; color: #facc15; }
-                .btn { display: inline-block; margin-top: 30px; padding: 14px 28px; background-color: #0088cc; color: white; text-decoration: none; border-radius: 8px; font-size: 18px; font-weight: bold; }
+                .counter { font-size: 36px; font-weight: bold; color: #facc15; margin: 10px 0; }
+                .btn { display: inline-block; margin-top: 30px; padding: 14px 28px; background-color: #0088cc; color: white; text-decoration: none; border-radius: 8px; font-size: 18px; font-weight: bold; transition: 0.3s; }
+                .btn:hover { background-color: #006699; }
             </style>
         </head>
         <body>
             <div class="card">
                 <h1>🌐 DAR Open Network</h1>
+                <p>Official Airdrop Bot Dashboard</p>
                 <div class="status">🟢 System Status: Online</div>
                 <p>Total Registered Users:</p>
                 <div class="counter">${totalUsers}</div>
