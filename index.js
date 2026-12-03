@@ -73,7 +73,6 @@ const adminKeyboard = Markup.keyboard([
     ['🔙 Exit Admin']
 ]).resize();
 
-// الأزرار السفلية الجديدة لشاشة التحقق
 const verifyKeyboard = Markup.keyboard([
     ['✅ Verify Membership'],
     ['🔙 Back to Menu']
@@ -139,7 +138,6 @@ async function getMissingChannels(userId) {
     return missing;
 }
 
-// دالة بناء رسالة التحقق (تتضمن حالة كل قناة)
 async function getVerificationMessage(userId, firstName) {
     const missing = await getMissingChannels(userId);
     
@@ -222,7 +220,53 @@ async function completeVerification(ctx, userId) {
 }
 
 // ==========================================
-// 3. START COMMAND & VERIFY ACTION
+// 3. SECURITY MIDDLEWARE (THE SHIELD)
+// ==========================================
+bot.use(async (ctx, next) => {
+    if (!ctx.from || ctx.chat?.type !== 'private') return next();
+    
+    const id = ctx.from.id.toString();
+    const text = ctx.message?.text || '';
+    
+    // Admin and Start are always allowed
+    if (id === ADMIN_ID || text.startsWith('/start')) return next();
+
+    const user = await getUser(id);
+    
+    // If user doesn't exist, force start
+    if (!user) {
+        return smartSend(ctx, 'Please send /start first.', mainKeyboard);
+    }
+
+    // If not verified and tries to click something else
+    if (!user.isVerified) {
+        // Allow the Verify button
+        if (text === '✅ Verify Membership') return next();
+        
+        // If they press Back to Menu while not verified
+        if (text === '🔙 Back to Menu') {
+            await cleanUserMsg(ctx);
+            const msg = await getVerificationMessage(id, ctx.from.first_name);
+            return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
+        }
+
+        // For any other button, force them back to verification
+        await cleanUserMsg(ctx);
+        const msg = await getVerificationMessage(id, ctx.from.first_name);
+        return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
+    }
+
+    // Clear sessions if user clicks a main menu button
+    const menuButtons = ['💰 Balance', '📋 Tasks', '🔗 Referral', '💸 Withdraw', '📜 History', '⚙️ Settings', '🔙 Back to Menu'];
+    if (menuButtons.includes(text)) {
+        userSessions.delete(id);
+    }
+
+    return next();
+});
+
+// ==========================================
+// 4. START COMMAND & VERIFY ACTION
 // ==========================================
 bot.start(async (ctx) => {
     await cleanUserMsg(ctx);
@@ -231,10 +275,13 @@ bot.start(async (ctx) => {
     let user = await getUser(userId);
 
     if (!user) {
+        // FIX 5: Anti-Self Referral
+        const validReferrer = (referrerId && referrerId !== userId && /^\d+$/.test(referrerId)) ? referrerId : null;
+
         user = {
             userId, username: ctx.from.username || '', firstName: ctx.from.first_name || 'User',
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
-            referredBy: referrerId || null, isVerified: false, walletAddress: null,
+            referredBy: validReferrer, isVerified: false, walletAddress: null,
             lastWithdrawAt: 0, taskTrial: 0, taskCycleStart: Date.now(), taskAdsCount: 0,
             history: [], createdAt: Date.now(), referralRewarded: false
         };
@@ -255,11 +302,9 @@ bot.start(async (ctx) => {
         return;
     }
 
-    // استخدام الأزرار السفلية بدلاً من العائمة
     smartSend(ctx, verifyMsg, verifyKeyboard);
 });
 
-// معالج زر التحقق (الآن يعمل كزر نصي بدلاً من زر عائم)
 bot.hears('✅ Verify Membership', async (ctx) => {
     const userId = ctx.from.id.toString();
     
@@ -269,13 +314,13 @@ bot.hears('✅ Verify Membership', async (ctx) => {
     verifyingUsers.add(userId);
 
     await cleanUserMsg(ctx);
-    smartSend(ctx, '⏳ Checking...', backKeyboard);
+    // FIX 2: Await smartSend
+    await smartSend(ctx, '⏳ Checking...', backKeyboard);
     
     try {
         const missing = await getMissingChannels(userId);
         
         if (missing.length > 0) {
-            // إعادة إرسال رسالة التحقق مع القنوات الناقصة
             const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
             smartSend(ctx, `⚠️ You still need to join the missing channels.\n\n${verifyMsg}`, verifyKeyboard);
         } else {
@@ -290,7 +335,7 @@ bot.hears('✅ Verify Membership', async (ctx) => {
 });
 
 // ==========================================
-// 4. MENU HANDLERS
+// 5. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -315,7 +360,8 @@ bot.hears('📜 History', async (ctx) => {
 
     let text = `📜 <b>Transaction History</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
     hist.slice(-5).reverse().forEach(tx => {
-        const date = new Date(tx.date).toLocaleDateString();
+        // استخدام دالة التاريخ المنسقة
+        const date = new Date(tx.date).toLocaleDateString('en-GB'); 
         const icon = tx.amount > 0 ? '🟢' : '🔴';
         text += `${icon} ${tx.type}: <b>${formatAmount(tx.amount)}</b> (${date})\n`;
     });
@@ -334,7 +380,6 @@ bot.hears('🔗 Referral', async (ctx) => {
     );
 });
 
-// Settings Section
 bot.hears('⚙️ Settings', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
@@ -353,7 +398,7 @@ bot.hears('💾 Save/Change Wallet', async (ctx) => {
 });
 
 // ==========================================
-// 5. WITHDRAWAL
+// 6. WITHDRAWAL
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -386,7 +431,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 6. TASKS
+// 7. TASKS
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -415,7 +460,6 @@ bot.hears('📋 Tasks', async (ctx) => {
     );
 });
 
-// Visit Ad Button
 bot.hears('👁️ Visit Ad', async (ctx) => {
     const userId = ctx.from.id.toString();
     const user = await getUser(userId);
@@ -436,7 +480,6 @@ bot.hears('👁️ Visit Ad', async (ctx) => {
     );
 });
 
-// Verify Visit Button
 bot.hears('✅ Verify Visit', async (ctx) => {
     const userId = ctx.from.id.toString();
     
@@ -473,32 +516,8 @@ bot.hears('✅ Verify Visit', async (ctx) => {
     }, 20000);
 });
 
-// Back to Menu Button Handler
-bot.hears('🔙 Back to Menu', async (ctx) => {
-    await cleanUserMsg(ctx);
-    const user = await getUser(ctx.from.id.toString());
-    
-    // إذا لم يكن محققاً، نعيده لرسالة التحقق
-    if (!user.isVerified) {
-        const verifyMsg = await getVerificationMessage(ctx.from.id.toString(), ctx.from.first_name);
-        if (verifyMsg) {
-            return smartSend(ctx, verifyMsg, verifyKeyboard);
-        }
-    }
-
-    smartSend(ctx, 
-        `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
-        `👥 Referrals: <b>${user.inviteCount}</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Select an option below:`,
-        mainKeyboard
-    );
-});
-
 // ==========================================
-// 7. ADMIN & BROADCAST
+// 8. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -535,7 +554,7 @@ async function startBroadcast(adminId, messageObj) {
 }
 
 // ==========================================
-// 8. TEXT HANDLER
+// 9. TEXT HANDLER (SESSIONS)
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -662,17 +681,20 @@ bot.on('text', async (ctx) => {
         }
 
         const amount = session.amount;
+        // FIX 4: Correct Withdrawal Count
+        const newCount = (user.withdrawCount || 0) + 1;
+
         await updateCacheAndDb(userId, { 
             balance: user.balance - amount, 
             lastWithdrawAt: Date.now(), 
             walletAddress: text, 
-            withdrawCount: (user.withdrawCount || 0) + 1,
+            withdrawCount: newCount,
             history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now() }]
         }, true);
         userSessions.delete(userId);
 
         if (WITHDRAWAL_GROUP_ID) {
-            const groupMsg = `🚨 <b>NEW WITHDRAWAL</b> 🚨\n━━━━━━━━━━━━━━━━━━━━\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${userId}</code>\n💰 Amount: ${formatAmount(amount)}\n💳 Wallet: <code>${text}</code>\n📊 Ref: ${user.inviteCount} | Withdraws: ${user.withdrawCount + 1}`;
+            const groupMsg = `🚨 <b>NEW WITHDRAWAL</b> 🚨\n━━━━━━━━━━━━━━━━━━━━\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${userId}</code>\n💰 Amount: ${formatAmount(amount)}\n💳 Wallet: <code>${text}</code>\n📊 Ref: ${user.inviteCount} | Withdraws: ${newCount}`;
             bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML' }).catch(()=>{});
         }
 
@@ -709,7 +731,7 @@ bot.on('photo', async (ctx) => {
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 9. SERVER
+// 10. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
