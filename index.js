@@ -88,10 +88,6 @@ const verifyKeyboard = kb([
 // Utils
 async function sendTracked(chatId, text, keyboard) {
     const key = chatId.toString();
-    const old = lastBotMessage.get(key);
-    if (old) {
-        bot.telegram.deleteMessage(chatId, old).catch(() => {});
-    }
     const msg = await bot.telegram.sendMessage(chatId, text, {
         parse_mode: 'HTML',
         disable_web_page_preview: true,
@@ -104,7 +100,8 @@ async function sendTracked(chatId, text, keyboard) {
 const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
 
 async function cleanUserMsg(ctx) {
-    try { await ctx.deleteMessage(); } catch (e) {}
+    // Message deletion disabled intentionally to keep ReplyKeyboard persistent.
+    return;
 }
 
 async function getUser(userId) {
