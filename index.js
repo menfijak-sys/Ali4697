@@ -51,12 +51,10 @@ const mainKeyboard = Markup.keyboard([
     ['📜 History', '⚙️ Settings']
 ]).resize();
 
-// الأزرار السفلية لقسم المهام
 const tasksKeyboard = Markup.keyboard([
     ['👁️ Visit Ad', '🔙 Back to Menu']
 ]).resize();
 
-// الأزرار السفلية لقسم الإعدادات
 const settingsKeyboard = Markup.keyboard([
     ['💾 Save/Change Wallet', '🔙 Back to Menu']
 ]).resize();
@@ -73,6 +71,12 @@ const adminKeyboard = Markup.keyboard([
     ['📊 Statistics', '👥 Find User'],
     ['💵 Add Balance', '📢 Broadcast'],
     ['🔙 Exit Admin']
+]).resize();
+
+// الأزرار السفلية الجديدة لشاشة التحقق
+const verifyKeyboard = Markup.keyboard([
+    ['✅ Verify Membership'],
+    ['🔙 Back to Menu']
 ]).resize();
 
 // Utils
@@ -133,6 +137,35 @@ async function getMissingChannels(userId) {
         }
     }
     return missing;
+}
+
+// دالة بناء رسالة التحقق (تتضمن حالة كل قناة)
+async function getVerificationMessage(userId, firstName) {
+    const missing = await getMissingChannels(userId);
+    
+    if (missing.length === 0) return null;
+
+    let channelList = '';
+    config.REQUIRED_CHANNELS.forEach(ch => {
+        const isMissing = missing.find(m => m.username === ch.username);
+        const icon = isMissing ? '❌' : '✅';
+        const link = `https://t.me/${ch.username.replace('@','')}`;
+        channelList += `${icon} <a href="${link}">${ch.name}</a>\n`;
+    });
+
+    return `🚀 <b>Welcome to DAR Open Network Airdrop!</b> 🚀\n` +
+           `━━━━━━━━━━━━━━━━━━━━\n` +
+           `💰 Token Price: <b>1 $DAR ≈ $0.217</b>\n` +
+           `📈 Listed on CoinMarketCap ✅\n\n` +
+           `🎁 Join our channels and get:\n` +
+           `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
+           `👥 Earn for every successful referral:\n` +
+           `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
+           `⚡ Withdrawals are 100% FREE and FAST!\n` +
+           `━━━━━━━━━━━━━━━━━━━━\n` +
+           `⚠️ <b>Please join these channels to activate:</b>\n\n` +
+           `${channelList}\n` +
+           `<i>After joining, click "✅ Verify Membership" below.</i>`;
 }
 
 async function completeVerification(ctx, userId) {
@@ -215,61 +248,42 @@ bot.start(async (ctx) => {
         }
     }
 
-    const missing = await getMissingChannels(userId);
+    const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
     
-    if (missing.length === 0) {
+    if (!verifyMsg) {
         await completeVerification(ctx, userId);
         return;
     }
 
-    const buttons = config.REQUIRED_CHANNELS.map(ch => {
-        const isMissing = missing.find(m => m.username === ch.username);
-        const btnText = isMissing ? `❌ Join ${ch.name}` : `✅ Joined ${ch.name}`;
-        return [Markup.button.url(btnText, `https://t.me/${ch.username.replace('@','')}`)];
-    });
-    buttons.push([Markup.button.callback('✅ Verify Membership', 'verify_user')]);
-
-    const missingText = missing.map(m => `• ${m.name}`).join('\n');
-
-    smartSend(ctx, 
-        `🌟 <b>Welcome to DAR Open Network Airdrop!</b> 🌟\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `💰 Token Price: <b>1 $DAR ≈ $0.217</b>\n` +
-        `📈 Listed on CoinMarketCap ✅\n\n` +
-        `🎁 Join our channels and get:\n` +
-        `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
-        `👥 Earn for every successful referral:\n` +
-        `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
-        `⚡ Withdrawals are 100% FREE and FAST!\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `⚠️ <b>You are missing ${missing.length} channel(s):</b>\n${missingText}\n\n` +
-        `👇 <i>Please join the channels below to activate your account:</i>`,
-        Markup.inlineKeyboard(buttons)
-    );
+    // استخدام الأزرار السفلية بدلاً من العائمة
+    smartSend(ctx, verifyMsg, verifyKeyboard);
 });
 
-bot.action('verify_user', async (ctx) => {
+// معالج زر التحقق (الآن يعمل كزر نصي بدلاً من زر عائم)
+bot.hears('✅ Verify Membership', async (ctx) => {
     const userId = ctx.from.id.toString();
     
     if (verifyingUsers.has(userId)) {
-        return ctx.answerCbQuery('⏳ Please wait...', { show_alert: true }).catch(() => {});
+        return ctx.reply('⏳ Please wait...');
     }
     verifyingUsers.add(userId);
 
-    await ctx.answerCbQuery('⏳ Checking...').catch(() => {});
+    await cleanUserMsg(ctx);
+    smartSend(ctx, '⏳ Checking...', backKeyboard);
     
     try {
         const missing = await getMissingChannels(userId);
         
         if (missing.length > 0) {
-            const missingNames = missing.map(m => m.name).join(', ');
-            return ctx.answerCbQuery(`❌ You must join: ${missingNames}`, { show_alert: true }).catch(() => {});
+            // إعادة إرسال رسالة التحقق مع القنوات الناقصة
+            const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
+            smartSend(ctx, `⚠️ You still need to join the missing channels.\n\n${verifyMsg}`, verifyKeyboard);
+        } else {
+            await completeVerification(ctx, userId);
         }
-        
-        await completeVerification(ctx, userId);
     } catch (e) {
         console.error('Verify error:', e);
-        ctx.reply('⚠️ Error verifying, please try again.').catch(() => {});
+        smartSend(ctx, '⚠️ Error verifying, please try again.', verifyKeyboard);
     } finally {
         verifyingUsers.delete(userId);
     }
@@ -320,7 +334,7 @@ bot.hears('🔗 Referral', async (ctx) => {
     );
 });
 
-// Settings Section (Now uses bottom keyboard)
+// Settings Section
 bot.hears('⚙️ Settings', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
@@ -328,7 +342,7 @@ bot.hears('⚙️ Settings', async (ctx) => {
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Current Wallet:\n<code>${user.walletAddress || 'Not set'}</code>\n\n` +
         `🔐 Status: ${user.isVerified ? 'Verified ✅' : 'Not Verified ❌'}`,
-        settingsKeyboard // Changed to bottom keyboard
+        settingsKeyboard
     );
 });
 
@@ -348,7 +362,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
     
     const missing = await getMissingChannels(userId);
     if (missing.length > 0) {
-        return smartSend(ctx, `⚠️ <b>Access Denied</b>\nYou must join all channels to withdraw.`, Markup.inlineKeyboard([[Markup.button.callback('Verify Now', 'verify_user')]]));
+        return smartSend(ctx, `⚠️ <b>Access Denied</b>\nYou must join all channels to withdraw.`, verifyKeyboard);
     }
 
     const now = Date.now();
@@ -372,7 +386,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 6. TASKS (Now uses bottom keyboard)
+// 6. TASKS
 // ==========================================
 bot.hears('📋 Tasks', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -397,7 +411,7 @@ bot.hears('📋 Tasks', async (ctx) => {
         `📊 Progress: ${user.taskAdsCount}/5\n\n` +
         `Click "👁️ Visit Ad" below to view the ad.\n` +
         `<i>Stay for 20 seconds, then return and click "Verify Visit".</i>`,
-        tasksKeyboard // Changed to bottom keyboard
+        tasksKeyboard
     );
 });
 
@@ -411,7 +425,6 @@ bot.hears('👁️ Visit Ad', async (ctx) => {
         return smartSend(ctx, `⏰ <b>Limit Reached</b>`, tasksKeyboard);
     }
 
-    // We send the link in the message
     await cleanUserMsg(ctx);
     smartSend(ctx, 
         `🔗 <a href="${task.url}">Click here to visit the ad</a>\n\n` +
@@ -428,7 +441,7 @@ bot.hears('✅ Verify Visit', async (ctx) => {
     const userId = ctx.from.id.toString();
     
     if (spamProtection.has(userId) && Date.now() - spamProtection.get(userId) < 20000) {
-        return ctx.reply('⏳ Please wait, verifying your previous click...', { show_alert: true });
+        return ctx.reply('⏳ Please wait, verifying your previous click...');
     }
     spamProtection.set(userId, Date.now());
     
@@ -464,6 +477,15 @@ bot.hears('✅ Verify Visit', async (ctx) => {
 bot.hears('🔙 Back to Menu', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
+    
+    // إذا لم يكن محققاً، نعيده لرسالة التحقق
+    if (!user.isVerified) {
+        const verifyMsg = await getVerificationMessage(ctx.from.id.toString(), ctx.from.first_name);
+        if (verifyMsg) {
+            return smartSend(ctx, verifyMsg, verifyKeyboard);
+        }
+    }
+
     smartSend(ctx, 
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
