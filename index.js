@@ -101,6 +101,7 @@ async function sendTracked(chatId, text, keyboard) {
 
 const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
 
+// دالة لحذف رسالة المستخدم (لإخفاء لوحة المفاتيح)
 async function cleanUserMsg(ctx) {
     try { await ctx.deleteMessage(); } catch (e) {}
 }
@@ -281,7 +282,7 @@ bot.start(async (ctx) => {
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
             referredBy: validReferrer, isVerified: false, walletAddress: null,
             lastWithdrawAt: 0, taskTrial: 0, taskCycleStart: Date.now(), taskAdsCount: 0,
-            visitStartedAt: 0, // NEW: Track ad visit time
+            visitStartedAt: 0,
             history: [], createdAt: Date.now(), referralRewarded: false
         };
         if (db) await db.collection('users').doc(userId).set(user);
@@ -466,7 +467,6 @@ bot.hears('👁️ Visit Ad', async (ctx) => {
         return smartSend(ctx, `⏰ <b>Limit Reached</b>`, tasksKeyboard);
     }
 
-    // Save the time user clicked on the ad
     await updateCacheAndDb(userId, { visitStartedAt: Date.now() }, true);
 
     await cleanUserMsg(ctx);
@@ -485,20 +485,16 @@ bot.hears('✅ Verify Visit', async (ctx) => {
     const task = config.TASKS_CONFIG.visitAd;
     const now = Date.now();
 
-    // 1. Check Limit
     if (user.taskAdsCount >= task.maxAdsPerCycle) {
         return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait for the cooldown.`, tasksKeyboard);
     }
 
-    // 2. Check if they actually clicked "Visit Ad" and waited 20s
     const elapsed = now - (user.visitStartedAt || 0);
     if (!user.visitStartedAt || elapsed < 20000) {
         return smartSend(ctx, `⏳ <b>Wait!</b>\nYou must open the ad first and stay for 20 seconds.\n\nClick "👁️ Visit Ad" to start.`, tasksKeyboard);
     }
 
-    // 3. Trick Logic (Fail first time, succeed second time)
     if (user.taskTrial === 0 || user.taskTrial === 2) {
-        // First attempt fails
         await updateCacheAndDb(userId, { 
             taskTrial: 1, 
             taskAdsCount: user.taskAdsCount + 1, 
@@ -506,7 +502,6 @@ bot.hears('✅ Verify Visit', async (ctx) => {
         }, true);
         smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "👁️ Visit Ad" to try again.`, tasksKeyboard);
     } else if (user.taskTrial === 1) {
-        // Second attempt succeeds
         const newBal = user.balance + task.reward;
         await updateCacheAndDb(userId, { 
             balance: newBal, 
