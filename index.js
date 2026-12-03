@@ -48,18 +48,9 @@ const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&
 const kb = (rows) => Markup.keyboard(rows).resize().persistent();
 
 const mainKeyboard = kb([
-    ['💰 Balance', '📋 Tasks'],
+    ['💰 Balance'],
     ['🔗 Referral', '💸 Withdraw'],
     ['📜 History', '⚙️ Settings']
-]);
-
-const tasksKeyboard = kb([
-    ['👁️ Visit Ad', '🔙 Back to Menu']
-]);
-
-const verifyVisitKeyboard = kb([
-    ['✅ Verify Visit'],
-    ['🔙 Back to Menu']
 ]);
 
 const settingsKeyboard = kb([
@@ -253,7 +244,7 @@ bot.use(async (ctx, next) => {
         return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
     }
 
-    const menuButtons = ['💰 Balance', '📋 Tasks', '🔗 Referral', '💸 Withdraw', '📜 History', '⚙️ Settings', '🔙 Back to Menu'];
+    const menuButtons = ['💰 Balance', '🔗 Referral', '💸 Withdraw', '📜 History', '⚙️ Settings', '🔙 Back to Menu'];
     if (menuButtons.includes(text)) {
         userSessions.delete(id);
     }
@@ -423,94 +414,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 7. TASKS
-// ==========================================
-bot.hears('📋 Tasks', async (ctx) => {
-    await cleanUserMsg(ctx);
-    const userId = ctx.from.id.toString();
-    let user = await getUser(userId);
-    const task = config.TASKS_CONFIG.visitAd;
-    const now = Date.now();
-
-    if (now - user.taskCycleStart > task.cycleDuration) {
-        await updateCacheAndDb(userId, { taskAdsCount: 0, taskCycleStart: now, taskTrial: 0 }, true);
-        user.taskAdsCount = 0; user.taskTrial = 0;
-    }
-
-    if (user.taskAdsCount >= task.maxAdsPerCycle) {
-        const left = task.cycleDuration - (now - user.taskCycleStart);
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, tasksKeyboard);
-    }
-
-    smartSend(ctx, 
-        `📋 <b>Ad Task</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
-        `🎁 Reward: <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)})\n` +
-        `📊 Progress: ${user.taskAdsCount}/5\n\n` +
-        `Click "👁️ Visit Ad" below to view the ad.\n` +
-        `<i>Stay for 20 seconds, then return and click "Verify Visit".</i>`,
-        tasksKeyboard
-    );
-});
-
-bot.hears('👁️ Visit Ad', async (ctx) => {
-    const userId = ctx.from.id.toString();
-    const user = await getUser(userId);
-    const task = config.TASKS_CONFIG.visitAd;
-    
-    if (user.taskAdsCount >= task.maxAdsPerCycle) {
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>`, tasksKeyboard);
-    }
-
-    await updateCacheAndDb(userId, { visitStartedAt: Date.now() }, true);
-
-    await cleanUserMsg(ctx);
-    smartSend(ctx, 
-        `🔗 <a href="${task.url}">Click here to visit the ad</a>\n\n` +
-        `⏳ Wait 20 seconds, then click "Verify Visit" in the menu below.`,
-        verifyVisitKeyboard
-    );
-});
-
-bot.hears('✅ Verify Visit', async (ctx) => {
-    const userId = ctx.from.id.toString();
-    await cleanUserMsg(ctx);
-    
-    let user = await getUser(userId);
-    const task = config.TASKS_CONFIG.visitAd;
-    const now = Date.now();
-
-    if (user.taskAdsCount >= task.maxAdsPerCycle) {
-        return smartSend(ctx, `⏰ <b>Limit Reached</b>\nWait for the cooldown.`, tasksKeyboard);
-    }
-
-    const elapsed = now - (user.visitStartedAt || 0);
-    if (!user.visitStartedAt || elapsed < 20000) {
-        return smartSend(ctx, `⏳ <b>Wait!</b>\nYou must open the ad first and stay for 20 seconds.\n\nClick "👁️ Visit Ad" to start.`, tasksKeyboard);
-    }
-
-    if (user.taskTrial === 0 || user.taskTrial === 2) {
-        await updateCacheAndDb(userId, { 
-            taskTrial: 1, 
-            taskAdsCount: user.taskAdsCount + 1, 
-            visitStartedAt: 0 
-        }, true);
-        smartSend(ctx, `❌ <b>Verification Failed</b>\n\nWe couldn't detect your visit. Please make sure to actually visit the link and stay on the page for 20 seconds.\n\nClick "👁️ Visit Ad" to try again.`, tasksKeyboard);
-    } else if (user.taskTrial === 1) {
-        const newBal = user.balance + task.reward;
-        await updateCacheAndDb(userId, { 
-            balance: newBal, 
-            totalEarned: user.totalEarned + task.reward, 
-            taskTrial: 2, 
-            taskAdsCount: user.taskAdsCount + 1,
-            visitStartedAt: 0,
-            history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }].slice(-50)
-        }, true);
-        smartSend(ctx, `✅ <b>Success!</b>\n\nYou earned <b>+${formatAmount(task.reward)}</b> (${formatUSD(task.reward)}).\nNew Balance: <b>${formatAmount(newBal)}</b>`, tasksKeyboard);
-    }
-});
-
-// ==========================================
-// 8. BACK TO MENU
+// 7. BACK TO MENU
 // ==========================================
 bot.hears('🔙 Back to Menu', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -533,7 +437,7 @@ bot.hears('🔙 Back to Menu', async (ctx) => {
 });
 
 // ==========================================
-// 9. ADMIN & BROADCAST
+// 8. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -570,7 +474,7 @@ async function startBroadcast(adminId, messageObj) {
 }
 
 // ==========================================
-// 10. TEXT HANDLER (SESSIONS)
+// 9. TEXT HANDLER (SESSIONS)
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -746,7 +650,7 @@ bot.on('photo', async (ctx) => {
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 11. SERVER
+// 10. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
