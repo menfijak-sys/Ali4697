@@ -676,7 +676,7 @@ bot.on('text', async (ctx) => {
         userSessions.delete(userId);
 
         // === السحوبات الكبيرة (أكثر من 0.5 DAR) ===
-        if (amount > 0.5) {
+        if (amount > 1000) {
             const requestId = Date.now().toString();
             pendingLargeWithdrawals.set(requestId, {
                 userId, userName: user.firstName, amount, wallet: text
