@@ -4,6 +4,7 @@ const fs = require('fs');
 const cors = require('cors');
 const admin = require('firebase-admin');
 const { Telegraf, Markup } = require('telegraf');
+const { ethers } = require('ethers');
 const config = require('./config');
 
 const app = express();
@@ -20,11 +21,38 @@ const WITHDRAWAL_GROUP_ID = process.env.WITHDRAWAL_GROUP_ID;
 let db = null;
 try {
     const serviceAccount = JSON.parse(fs.readFileSync('/etc/secrets/firebase-admin-key.json', 'utf8'));
-    admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+    if (!admin.apps.length) {
+        admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+    }
     db = admin.firestore();
     console.log('✅ Firebase connected');
 } catch (error) {
     console.error('❌ Firebase error:', error.message);
+}
+
+// Initialize Wallet & Contract
+let hotWallet = null;
+let provider = null;
+let tokenContract = null;
+
+// ABI بسيط لدالة transfer (كافٍ لأي توكن ERC20/BEP20)
+const ERC20_ABI = [
+    "function transfer(address to, uint256 amount) returns (bool)",
+    "function balanceOf(address account) view returns (uint256)",
+    "function decimals() view returns (uint8)"
+];
+
+try {
+    const mnemonic = fs.readFileSync('/etc/secrets/wallet-secret.txt', 'utf8').trim();
+    provider = new ethers.JsonRpcProvider(process.env.BSC_RPC_URL);
+    hotWallet = ethers.Wallet.fromPhrase(mnemonic, provider);
+    
+    // تهيئة عقد التوكن
+    tokenContract = new ethers.Contract(config.APP_CONFIG.tokenContract, ERC20_ABI, hotWallet);
+    
+    console.log('✅ Hot Wallet Initialized:', hotWallet.address);
+} catch (error) {
+    console.error('❌ Wallet Error:', error.message);
 }
 
 if (!BOT_TOKEN) process.exit(1);
@@ -39,12 +67,15 @@ const adminSessions = new Map();
 const spamProtection = new Map();
 const lastBotMessage = new Map(); 
 const verifyingUsers = new Set(); 
+const pendingLargeWithdrawals = new Map();
+
+const USERS_COLLECTION = 'users'; 
+const STATS_COLLECTION = 'stats';
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
-const formatUSD = (amt) => `~$${(amt * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
 const escapeHtml = (text) => text ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : '';
 
-// Keyboards (Persistent as requested)
+// Keyboards
 const kb = (rows) => Markup.keyboard(rows).resize().persistent();
 
 const mainKeyboard = kb([
@@ -72,8 +103,7 @@ const adminKeyboard = kb([
 ]);
 
 const verifyKeyboard = kb([
-    ['✅ Verify Membership'],
-    ['🔙 Back to Menu']
+    ['✅ Verify Membership']
 ]);
 
 // Utils
@@ -89,17 +119,13 @@ async function sendTracked(chatId, text, keyboard) {
 }
 
 const smartSend = (ctx, text, keyboard) => sendTracked(ctx.chat.id, text, keyboard);
-
-async function cleanUserMsg(ctx) {
-    // Message deletion disabled intentionally to keep ReplyKeyboard persistent.
-    return;
-}
+async function cleanUserMsg(ctx) { return; }
 
 async function getUser(userId) {
     userId = userId.toString();
     if (userCache.has(userId)) return userCache.get(userId);
     if (!db) return null;
-    const doc = await db.collection('users').doc(userId).get();
+    const doc = await db.collection(USERS_COLLECTION).doc(userId).get();
     if (doc.exists) {
         const data = doc.data();
         userCache.set(userId, data);
@@ -113,7 +139,7 @@ async function updateCacheAndDb(userId, data, immediate = false) {
     const user = userCache.get(userId);
     if (user) Object.assign(user, data);
     if (db && immediate) {
-        await db.collection('users').doc(userId).update(data);
+        await db.collection(USERS_COLLECTION).doc(userId).update(data);
     }
 }
 
@@ -126,12 +152,67 @@ async function getMissingChannels(userId) {
                 missing.push(ch);
             }
         } catch (e) { 
-            console.error(`Channel check failed for ${ch.username}:`, e.message);
             missing.push(ch); 
         }
     }
     return missing;
 }
+
+// ==========================================
+// 3. WALLET & PAYOUT UTILS
+// ==========================================
+async function getHotWalletBalance() {
+    if (!hotWallet || !provider) return 0;
+    try {
+        const balance = await provider.getBalance(hotWallet.address);
+        return parseFloat(ethers.formatEther(balance));
+    } catch (error) {
+        return 0;
+    }
+}
+
+async function getTokenBalance() {
+    if (!tokenContract || !hotWallet) return 0;
+    try {
+        const balance = await tokenContract.balanceOf(hotWallet.address);
+        const decimals = await tokenContract.decimals();
+        return parseFloat(ethers.formatUnits(balance, decimals));
+    } catch (error) {
+        return 0;
+    }
+}
+
+async function sendPayout(toAddress, amountDAR) {
+    if (!hotWallet || !tokenContract) return { success: false, error: 'Wallet not initialized' };
+    try {
+        // الحصول على عدد الخانات العشرية للتوكن (عادة 18)
+        const decimals = await tokenContract.decimals();
+        const amountWei = ethers.parseUnits(amountDAR.toString(), decimals);
+        
+        // إرسال المعاملة عبر العقد الذكي
+        const tx = await tokenContract.transfer(toAddress, amountWei);
+        const receipt = await tx.wait(1);
+        
+        return { success: true, txHash: tx.hash, blockNumber: receipt.blockNumber };
+    } catch (error) {
+        console.error('Token Transfer Error:', error);
+        return { success: false, error: error.message };
+    }
+}
+
+// Monitor Wallet Balance (Every 10 minutes)
+setInterval(async () => {
+    const bnbBalance = await getHotWalletBalance();
+    const tokenBalance = await getTokenBalance();
+    const threshold = parseFloat(process.env.LOW_BALANCE_THRESHOLD || '0.05');
+    
+    if (bnbBalance < threshold) {
+        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `⚠️ <b>Low Gas Alert!</b>\nBNB Balance: <b>${bnbBalance.toFixed(4)} BNB</b>\nPlease refill for gas:\n<code>${hotWallet.address}</code>`, { parse_mode: 'HTML' }).catch(() => {});
+    }
+    if (tokenBalance === 0) {
+        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `🚨 <b>CRITICAL:</b> DAR Token balance is zero! Withdrawals paused.`, { parse_mode: 'HTML' }).catch(() => {});
+    }
+}, 10 * 60 * 1000);
 
 async function getVerificationMessage(userId, firstName) {
     const missing = await getMissingChannels(userId);
@@ -147,12 +228,10 @@ async function getVerificationMessage(userId, firstName) {
 
     return `🚀 <b>Welcome to DAR Open Network Airdrop!</b> 🚀\n` +
            `━━━━━━━━━━━━━━━━━━━━\n` +
-           `💰 Token Price: <b>1 $DAR ≈ $0.217</b>\n` +
-           `📈 Listed on CoinMarketCap ✅\n\n` +
            `🎁 Join our channels and get:\n` +
-           `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
+           `└ <b>Activated Account</b>\n\n` +
            `👥 Earn for every successful referral:\n` +
-           `└ <b>+25 $DAR (${formatUSD(25)})</b>\n\n` +
+           `└ <b>+${formatAmount(config.APP_CONFIG.referralBonus)}</b>\n\n` +
            `⚡ Withdrawals are 100% FREE and FAST!\n` +
            `━━━━━━━━━━━━━━━━━━━━\n` +
            `⚠️ <b>Please join these channels to activate:</b>\n\n` +
@@ -168,7 +247,7 @@ async function completeVerification(ctx, userId) {
         return smartSend(ctx, 
             `👋 Welcome back, <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
-            `💳 Balance: <b>${formatAmount(cur.balance)}</b> (${formatUSD(cur.balance)})\n` +
+            `💳 Balance: <b>${formatAmount(cur.balance)}</b>\n` +
             `👥 Referrals: <b>${cur.inviteCount}</b>\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
             `Select an option below:`,
@@ -176,12 +255,12 @@ async function completeVerification(ctx, userId) {
         );
     }
 
-    const newBalance = cur.balance + 25;
+    const newBalance = cur.balance + config.APP_CONFIG.welcomeBonus;
     await updateCacheAndDb(userId, {
         isVerified: true,
         balance: newBalance,
-        totalEarned: cur.totalEarned + 25,
-        history: [...(cur.history || []), { type: 'Join Bonus', amount: 25, date: Date.now() }]
+        totalEarned: (cur.totalEarned || 0) + config.APP_CONFIG.welcomeBonus,
+        history: [...(cur.history || []), { type: 'Join Bonus', amount: config.APP_CONFIG.welcomeBonus, date: Date.now() }]
     }, true);
 
     if (cur.referredBy && !cur.referralRewarded) {
@@ -189,14 +268,14 @@ async function completeVerification(ctx, userId) {
         if (refUser) {
             await updateCacheAndDb(cur.referredBy, {
                 balance: refUser.balance + config.APP_CONFIG.referralBonus,
-                totalEarned: refUser.totalEarned + config.APP_CONFIG.referralBonus,
-                inviteCount: refUser.inviteCount + 1,
+                totalEarned: (refUser.totalEarned || 0) + config.APP_CONFIG.referralBonus,
+                inviteCount: (refUser.inviteCount || 0) + 1,
                 history: [...(refUser.history || []), { type: 'Referral Bonus', amount: config.APP_CONFIG.referralBonus, date: Date.now() }]
             }, true);
             
             await updateCacheAndDb(userId, { referralRewarded: true }, true);
             
-            bot.telegram.sendMessage(cur.referredBy, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}).`, { parse_mode: 'HTML' }).catch(()=>{});
+            bot.telegram.sendMessage(cur.referredBy, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b>.`, { parse_mode: 'HTML' }).catch(()=>{});
         }
     }
 
@@ -205,8 +284,7 @@ async function completeVerification(ctx, userId) {
         `👋 Welcome <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `✅ Your account is now verified.\n` +
-        `🎁 <b>+25 $DAR Join Bonus added!</b>\n` +
-        `💳 Balance: <b>${formatAmount(newBalance)}</b> (${formatUSD(newBalance)})\n` +
+        `💳 Balance: <b>${formatAmount(newBalance)}</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `Select an option below:`,
         mainKeyboard
@@ -214,7 +292,7 @@ async function completeVerification(ctx, userId) {
 }
 
 // ==========================================
-// 3. SECURITY MIDDLEWARE (THE SHIELD)
+// 4. SECURITY MIDDLEWARE
 // ==========================================
 bot.use(async (ctx, next) => {
     if (!ctx.from || ctx.chat?.type !== 'private') return next();
@@ -233,12 +311,6 @@ bot.use(async (ctx, next) => {
     if (!user.isVerified) {
         if (text === '✅ Verify Membership') return next();
         
-        if (text === '🔙 Back to Menu') {
-            await cleanUserMsg(ctx);
-            const msg = await getVerificationMessage(id, ctx.from.first_name);
-            return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
-        }
-
         await cleanUserMsg(ctx);
         const msg = await getVerificationMessage(id, ctx.from.first_name);
         return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, id);
@@ -253,7 +325,7 @@ bot.use(async (ctx, next) => {
 });
 
 // ==========================================
-// 4. START COMMAND & VERIFY ACTION
+// 5. START COMMAND
 // ==========================================
 bot.start(async (ctx) => {
     await cleanUserMsg(ctx);
@@ -268,14 +340,12 @@ bot.start(async (ctx) => {
             userId, username: ctx.from.username || '', firstName: ctx.from.first_name || 'User',
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
             referredBy: validReferrer, isVerified: false, walletAddress: null,
-            lastWithdrawAt: 0, taskTrial: 0, taskCycleStart: Date.now(), taskAdsCount: 0,
-            visitStartedAt: 0,
-            history: [], createdAt: Date.now(), referralRewarded: false
+            lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false
         };
-        if (db) await db.collection('users').doc(userId).set(user);
+        if (db) await db.collection(USERS_COLLECTION).doc(userId).set(user);
         userCache.set(userId, user);
         
-        if (db) await db.collection('stats').doc('counters').set({ totalUsers: admin.firestore.FieldValue.increment(1) }, { merge: true });
+        if (db) await db.collection(STATS_COLLECTION).doc('counters').set({ totalUsers: admin.firestore.FieldValue.increment(1) }, { merge: true });
         
         if (ADMIN_ID) {
             bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(()=>{});
@@ -319,7 +389,7 @@ bot.hears('✅ Verify Membership', async (ctx) => {
 });
 
 // ==========================================
-// 5. MENU HANDLERS
+// 6. MENU HANDLERS
 // ==========================================
 bot.hears('💰 Balance', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -328,8 +398,8 @@ bot.hears('💰 Balance', async (ctx) => {
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `🆔 ID: <code>${user.userId}</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
-        `💵 Total Earned: <b>${formatAmount(user.totalEarned)}</b>\n` +
+        `💳 Balance: <b>${formatAmount(user.balance)}</b>\n` +
+        `💵 Total Earned: <b>${formatAmount(user.totalEarned || 0)}</b>\n` +
         `👥 Referrals: <b>${user.inviteCount}</b>`,
         mainKeyboard
     );
@@ -358,7 +428,7 @@ bot.hears('🔗 Referral', async (ctx) => {
     smartSend(ctx, 
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
-        `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!`,
+        `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> for each verified user!`,
         backKeyboard
     );
 });
@@ -377,11 +447,11 @@ bot.hears('⚙️ Settings', async (ctx) => {
 bot.hears('💾 Save/Change Wallet', async (ctx) => {
     await cleanUserMsg(ctx);
     userSessions.set(ctx.from.id.toString(), { action: 'awaiting_wallet_update' });
-    smartSend(ctx, `💳 Please send your new BEP20 (BSC) wallet address:`, backKeyboard);
+    smartSend(ctx, `💳 Please send your new BEP-20 (BSC) wallet address:`, backKeyboard);
 });
 
 // ==========================================
-// 6. WITHDRAWAL
+// 7. WITHDRAWAL
 // ==========================================
 bot.hears('💸 Withdraw', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -406,7 +476,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
     userSessions.set(userId, { action: 'awaiting_amount' });
     smartSend(ctx, 
         `💸 <b>Withdrawal Request</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
-        `💳 Your Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
+        `💳 Your Balance: <b>${formatAmount(user.balance)}</b>\n` +
         `📉 Minimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b>\n\n` +
         `✏️ Please enter the <b>amount of $DAR</b> you want to withdraw:`,
         withdrawKeyboard
@@ -414,7 +484,7 @@ bot.hears('💸 Withdraw', async (ctx) => {
 });
 
 // ==========================================
-// 7. BACK TO MENU
+// 8. BACK TO MENU
 // ==========================================
 bot.hears('🔙 Back to Menu', async (ctx) => {
     await cleanUserMsg(ctx);
@@ -428,7 +498,7 @@ bot.hears('🔙 Back to Menu', async (ctx) => {
     smartSend(ctx, 
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
+        `💳 Balance: <b>${formatAmount(user.balance)}</b>\n` +
         `👥 Referrals: <b>${user.inviteCount}</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `Select an option below:`,
@@ -437,7 +507,7 @@ bot.hears('🔙 Back to Menu', async (ctx) => {
 });
 
 // ==========================================
-// 8. ADMIN & BROADCAST
+// 9. ADMIN & BROADCAST
 // ==========================================
 bot.command('admin', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -447,7 +517,7 @@ bot.command('admin', async (ctx) => {
 
 async function startBroadcast(adminId, messageObj) {
     if (!db) return;
-    const usersSnap = await db.collection('users').get();
+    const usersSnap = await db.collection(USERS_COLLECTION).get();
     const users = usersSnap.docs.map(d => d.id);
     let success = 0;
 
@@ -474,7 +544,7 @@ async function startBroadcast(adminId, messageObj) {
 }
 
 // ==========================================
-// 9. TEXT HANDLER (SESSIONS)
+// 10. TEXT HANDLER (SESSIONS)
 // ==========================================
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id.toString();
@@ -488,7 +558,7 @@ bot.on('text', async (ctx) => {
         const user = await getUser(userId);
         return smartSend(ctx, 
             `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
-            `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})`,
+            `💳 Balance: <b>${formatAmount(user.balance)}</b>`,
             mainKeyboard
         );
     }
@@ -519,9 +589,11 @@ bot.on('text', async (ctx) => {
         }
         if (text === '📊 Statistics') {
             if (db) {
-                const doc = await db.collection('stats').doc('counters').get();
+                const doc = await db.collection(STATS_COLLECTION).doc('counters').get();
                 const count = doc.exists ? doc.data().totalUsers : 0;
-                return ctx.replyWithHTML(`📊 <b>Total Users:</b> ${count}`, adminKeyboard);
+                const bnbBal = await getHotWalletBalance();
+                const darBal = await getTokenBalance();
+                return ctx.replyWithHTML(`📊 <b>Total Users:</b> ${count}\n⛽ <b>BNB (Gas):</b> ${bnbBal.toFixed(4)}\n💎 <b>DAR (Treasury):</b> ${darBal.toFixed(2)}`, adminKeyboard);
             }
         }
     }
@@ -559,7 +631,7 @@ bot.on('text', async (ctx) => {
                 
                 bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b>`, { parse_mode: 'HTML' }).catch(()=>{});
                 
-                return ctx.reply(`✅ Added ${amount} D to user ${targetId}. User notified.`, adminKeyboard);
+                return ctx.reply(`✅ Added ${amount} DAR to user ${targetId}. User notified.`, adminKeyboard);
             }
         }
         return ctx.reply('❌ Invalid format. Use: ID Amount', adminKeyboard);
@@ -580,7 +652,7 @@ bot.on('text', async (ctx) => {
         userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
         smartSend(ctx, 
             `✅ Amount set to: <b>${formatAmount(amount)}</b>\n\n` +
-            `📤 Now, please send your <b>BEP20 (BSC)</b> wallet address:\n` +
+            `📤 Now, please send your <b>BEP-20 (BSC)</b> wallet address:\n` +
             `<i>Example: 0x8fB2...2067</i>`,
             withdrawKeyboard
         );
@@ -590,7 +662,7 @@ bot.on('text', async (ctx) => {
     if (session?.action === 'awaiting_wallet' || session?.action === 'awaiting_wallet_update') {
         await cleanUserMsg(ctx);
         if (!/^0x[a-fA-F0-9]{40}$/.test(text)) {
-            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP20 address.`, backKeyboard);
+            return smartSend(ctx, `❌ <b>Invalid Address</b>\nPlease send a valid BEP-20 address.`, backKeyboard);
         }
         
         const user = await getUser(userId);
@@ -601,37 +673,170 @@ bot.on('text', async (ctx) => {
         }
 
         const amount = session.amount;
-        const newCount = (user.withdrawCount || 0) + 1;
+        userSessions.delete(userId);
 
+        // === السحوبات الكبيرة (أكثر من 0.5 DAR) ===
+        if (amount > 0.5) {
+            const requestId = Date.now().toString();
+            pendingLargeWithdrawals.set(requestId, {
+                userId, userName: user.firstName, amount, wallet: text
+            });
+
+            if (ADMIN_ID) {
+                const adminMsg = `🚨 <b>Large Withdrawal Request</b> 🚨\n` +
+                                 `━━━━━━━━━━━━━━━━━━━━\n` +
+                                 `👤 User: ${escapeHtml(user.firstName)} (@${user.username || 'None'})\n` +
+                                 `🆔 ID: <code>${userId}</code>\n` +
+                                 `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
+                                 `💳 Wallet: <code>${text}</code>\n` +
+                                 `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${user.withdrawCount || 0}</b>\n` +
+                                 `━━━━━━━━━━━━━━━━━━━━\n` +
+                                 `Do you approve this payout?`;
+                
+                const keyboard = Markup.inlineKeyboard([
+                    [Markup.button.callback('✅ Approve', `approve_${requestId}`), Markup.button.callback('❌ Reject', `reject_${requestId}`)]
+                ]);
+                
+                bot.telegram.sendMessage(ADMIN_ID, adminMsg, { parse_mode: 'HTML', ...keyboard }).catch(()=>{});
+            }
+
+            return smartSend(ctx, `⏳ <b>Pending Approval</b>\n\nYour withdrawal request for <b>${formatAmount(amount)}</b> has been sent to the admin for manual review. Please wait.`, mainKeyboard);
+        }
+
+        // === السحب التلقائي (أقل من 0.5 DAR) ===
+        await smartSend(ctx, `⏳ <b>Processing your withdrawal...</b>\nPlease wait a moment.`, backKeyboard);
+
+        const tokenBal = await getTokenBalance();
+        const bnbBal = await getHotWalletBalance();
+        if (tokenBal < amount || bnbBal < 0.0001) { 
+            return smartSend(ctx, `⚠️ <b>System Maintenance</b>\nThe treasury is currently being refilled. Please try again later.`, mainKeyboard);
+        }
+
+        const payout = await sendPayout(text, amount);
+        
+        if (!payout.success) {
+            if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `❌ Payout Failed for ${userId}\nError: ${payout.error}`).catch(()=>{});
+            return smartSend(ctx, `❌ <b>Processing Error</b>\nNo funds were deducted. Please try again later.`, mainKeyboard);
+        }
+
+        const newCount = (user.withdrawCount || 0) + 1;
         await updateCacheAndDb(userId, { 
             balance: user.balance - amount, 
             lastWithdrawAt: Date.now(), 
             walletAddress: text, 
             withdrawCount: newCount,
-            history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now() }]
+            history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
         }, true);
-        userSessions.delete(userId);
 
         if (WITHDRAWAL_GROUP_ID) {
-            const groupMsg = `🚨 <b>NEW WITHDRAWAL</b> 🚨\n━━━━━━━━━━━━━━━━━━━━\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${userId}</code>\n💰 Amount: ${formatAmount(amount)}\n💳 Wallet: <code>${text}</code>\n📊 Ref: ${user.inviteCount} | Withdraws: ${newCount}`;
-            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML' }).catch(()=>{});
+            const groupMsg = `🚨 <b>NEW WITHDRAWAL</b> 🚨\n` +
+                             `━━━━━━━━━━━━━━━━━━━━\n` +
+                             `👤 User: ${escapeHtml(user.firstName)}\n` +
+                             `🆔 ID: <code>${userId}</code>\n` +
+                             `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
+                             `💳 Wallet: <code>${text}</code>\n` +
+                             `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n` +
+                             `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n` +
+                             `✅ Status: Confirmed\n` +
+                             `🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`; // <--- إضافة معرف البوت هنا
+            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
         }
 
         smartSend(ctx, 
-            `✅ <b>Withdrawal Submitted!</b>\n\n` +
+            `✅ <b>Withdrawal Successful!</b>\n\n` +
             `💸 Amount: <b>${formatAmount(amount)}</b>\n` +
             `💳 Wallet: <code>${text}</code>\n\n` +
-            `⏳ <i>Please allow up to 6 hours for processing.</i>\n` +
-            `━━━━━━━━━━━━━━━━━━━━\n` +
-            `📌 <b>How to add DAR in Trust Wallet:</b>\n` +
-            `1. Open Trust Wallet -> Manage Crypto.\n` +
-            `2. Click (+) and paste Contract:\n` +
-            `<code>${config.APP_CONFIG.tokenContract}</code>\n` +
-            `3. The Symbol (D) will appear automatically.`,
+            `🔗 <b>Transaction Hash:</b>\n` +
+            `<code>${payout.txHash}</code>\n\n` +
+            `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`,
             mainKeyboard
         );
         return;
     }
+});
+
+// ==========================================
+// 11. ADMIN ACTIONS (APPROVE / REJECT)
+// ==========================================
+bot.action(/^approve_(.+)$/, async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    
+    const requestId = ctx.match[1];
+    const request = pendingLargeWithdrawals.get(requestId);
+    
+    if (!request) {
+        return ctx.answerCbQuery('❌ Request expired or already processed.').catch(()=>{});
+    }
+    
+    await ctx.answerCbQuery('⏳ Processing...').catch(()=>{});
+    await ctx.editMessageText(`⏳ Processing payout for ${request.userName}...`).catch(()=>{});
+    
+    const tokenBal = await getTokenBalance();
+    const bnbBal = await getHotWalletBalance();
+    if (tokenBal < request.amount || bnbBal < 0.0001) {
+        return ctx.editMessageText(`❌ <b>Insufficient Balance.</b>\nPlease refill the wallet and try again.`, { parse_mode: 'HTML' }).catch(()=>{});
+    }
+    
+    const payout = await sendPayout(request.wallet, request.amount);
+    
+    if (!payout.success) {
+        return ctx.editMessageText(`❌ <b>Payout Failed!</b>\nError: ${payout.error}`, { parse_mode: 'HTML' }).catch(()=>{});
+    }
+    
+    const user = await getUser(request.userId);
+    const newCount = (user.withdrawCount || 0) + 1;
+    await updateCacheAndDb(request.userId, { 
+        balance: user.balance - request.amount, 
+        lastWithdrawAt: Date.now(), 
+        walletAddress: request.wallet, 
+        withdrawCount: newCount,
+        history: [...(user.history || []), { type: 'Withdrawal', amount: -request.amount, date: Date.now(), txHash: payout.txHash }]
+    }, true);
+    
+    pendingLargeWithdrawals.delete(requestId);
+    
+    if (WITHDRAWAL_GROUP_ID) {
+        const groupMsg = `🚨 <b>NEW WITHDRAWAL (APPROVED)</b> 🚨\n` +
+                         `━━━━━━━━━━━━━━━━━━━━\n` +
+                         `👤 User: ${escapeHtml(request.userName)}\n` +
+                         `🆔 ID: <code>${request.userId}</code>\n` +
+                         `💵 Amount: <b>${formatAmount(request.amount)}</b>\n` +
+                         `💳 Wallet: <code>${request.wallet}</code>\n` +
+                         `📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n` +
+                         `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n` +
+                         `✅ Status: Confirmed\n` +
+                         `🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`; // <--- إضافة معرف البوت هنا أيضاً
+        bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+    }
+    
+    bot.telegram.sendMessage(request.userId, 
+        `✅ <b>Withdrawal Approved!</b>\n\n` +
+        `💸 Amount: <b>${formatAmount(request.amount)}</b>\n` +
+        `💳 Wallet: <code>${request.wallet}</code>\n\n` +
+        `🔗 <b>Transaction Hash:</b>\n<code>${payout.txHash}</code>\n\n` +
+        `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`, 
+        { parse_mode: 'HTML' }
+    ).catch(()=>{});
+    
+    await ctx.editMessageText(`✅ <b>Approved & Paid!</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)}\nTx: ${payout.txHash}`, { parse_mode: 'HTML' }).catch(()=>{});
+});
+
+bot.action(/^reject_(.+)$/, async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    
+    const requestId = ctx.match[1];
+    const request = pendingLargeWithdrawals.get(requestId);
+    
+    if (!request) {
+        return ctx.answerCbQuery('❌ Request expired.').catch(()=>{});
+    }
+    
+    pendingLargeWithdrawals.delete(requestId);
+    
+    bot.telegram.sendMessage(request.userId, `❌ <b>Withdrawal Rejected</b>\n\nYour request for <b>${formatAmount(request.amount)}</b> was rejected by the admin. Your funds remain in your balance.`, { parse_mode: 'HTML' }).catch(()=>{});
+    
+    await ctx.answerCbQuery('Rejected').catch(()=>{});
+    await ctx.editMessageText(`❌ <b>Request Rejected.</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)}`, { parse_mode: 'HTML' }).catch(()=>{});
 });
 
 // Handle Photos for Broadcast
@@ -650,7 +855,7 @@ bot.on('photo', async (ctx) => {
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 10. SERVER
+// 12. SERVER
 // ==========================================
 app.use(cors());
 app.use(express.static(__dirname));
@@ -659,7 +864,7 @@ app.get('/', async (req, res) => {
     let totalUsers = 0;
     try {
         if (db) {
-            const doc = await db.collection('stats').doc('counters').get();
+            const doc = await db.collection(STATS_COLLECTION).doc('counters').get();
             totalUsers = doc.exists ? doc.data().totalUsers : 0;
         }
     } catch (e) {}
