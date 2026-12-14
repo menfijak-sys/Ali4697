@@ -35,7 +35,6 @@ let hotWallet = null;
 let provider = null;
 let tokenContract = null;
 
-// ABI بسيط لدالة transfer (كافٍ لأي توكن ERC20/BEP20)
 const ERC20_ABI = [
     "function transfer(address to, uint256 amount) returns (bool)",
     "function balanceOf(address account) view returns (uint256)",
@@ -46,10 +45,7 @@ try {
     const mnemonic = fs.readFileSync('/etc/secrets/wallet-secret.txt', 'utf8').trim();
     provider = new ethers.JsonRpcProvider(process.env.BSC_RPC_URL);
     hotWallet = ethers.Wallet.fromPhrase(mnemonic, provider);
-    
-    // تهيئة عقد التوكن
     tokenContract = new ethers.Contract(config.APP_CONFIG.tokenContract, ERC20_ABI, hotWallet);
-    
     console.log('✅ Hot Wallet Initialized:', hotWallet.address);
 } catch (error) {
     console.error('❌ Wallet Error:', error.message);
@@ -397,7 +393,15 @@ bot.hears('💰 Balance', async (ctx) => {
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
         `💵 Total Earned: <b>${formatAmount(user.totalEarned || 0)}</b> (${formatUSD(user.totalEarned || 0)})\n` +
-        `👥 Referrals: <b>${user.inviteCount}</b>`,
+        `👥 Referrals: <b>${user.inviteCount}</b>\n` +
+        `💵 USDT Balance: <b>0.00 USDT</b>\n\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `🎁 <b>Referral Milestones:</b>\n` +
+        `👥 50 Referrals → <b>25 USDT</b>\n` +
+        `👥 100 Referrals → <b>75 USDT</b>\n` +
+        `👥 250 Referrals → <b>200 USDT</b>\n` +
+        `👥 500 Referrals → <b>500 USDT</b>\n\n` +
+        `<i>(These milestones are promotional and not automatically distributed at this time.)</i>`,
         mainKeyboard
     );
 });
@@ -425,7 +429,15 @@ bot.hears('🔗 Referral', async (ctx) => {
     smartSend(ctx, 
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
-        `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!`,
+        `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!\n` +
+        `💵 USDT Balance: <b>0.00 USDT</b>\n\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `🎁 <b>Referral Milestones:</b>\n` +
+        `👥 50 Referrals → <b>25 USDT</b>\n` +
+        `👥 100 Referrals → <b>75 USDT</b>\n` +
+        `👥 250 Referrals → <b>200 USDT</b>\n` +
+        `👥 500 Referrals → <b>500 USDT</b>\n\n` +
+        `<i>(These milestones are promotional and not automatically distributed at this time.)</i>`,
         backKeyboard
     );
 });
