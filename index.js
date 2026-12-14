@@ -401,7 +401,7 @@ bot.hears('💰 Balance', async (ctx) => {
         `👥 100 Referrals → <b>75 USDT</b>\n` +
         `👥 250 Referrals → <b>200 USDT</b>\n` +
         `👥 500 Referrals → <b>500 USDT</b>\n\n` +
-        `<i>(These milestones are promotional and not automatically distributed at this time.)</i>`,
+        `🚀 <b>Invite more friends and unlock bigger rewards!</b>`,
         mainKeyboard
     );
 });
@@ -437,7 +437,7 @@ bot.hears('🔗 Referral', async (ctx) => {
         `👥 100 Referrals → <b>75 USDT</b>\n` +
         `👥 250 Referrals → <b>200 USDT</b>\n` +
         `👥 500 Referrals → <b>500 USDT</b>\n\n` +
-        `<i>(These milestones are promotional and not automatically distributed at this time.)</i>`,
+        `🚀 <b>Invite more friends and unlock bigger rewards!</b>`,
         backKeyboard
     );
 });
