@@ -193,20 +193,6 @@ async function sendPayout(toAddress, amountDAR) {
     }
 }
 
-// Monitor Wallet Balance (Every 10 minutes)
-setInterval(async () => {
-    const bnbBalance = await getHotWalletBalance();
-    const tokenBalance = await getTokenBalance();
-    const threshold = parseFloat(process.env.LOW_BALANCE_THRESHOLD || '0.05');
-    
-    if (bnbBalance < threshold) {
-        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `⚠️ <b>Low Gas Alert!</b>\nBNB Balance: <b>${bnbBalance.toFixed(4)} BNB</b>\nPlease refill for gas:\n<code>${hotWallet.address}</code>`, { parse_mode: 'HTML' }).catch(() => {});
-    }
-    if (tokenBalance === 0) {
-        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `🚨 <b>CRITICAL:</b> DAR Token balance is zero! Withdrawals paused.`, { parse_mode: 'HTML' }).catch(() => {});
-    }
-}, 10 * 60 * 1000);
-
 async function getVerificationMessage(userId, firstName) {
     const missing = await getMissingChannels(userId);
     if (missing.length === 0) return null;
