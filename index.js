@@ -647,7 +647,7 @@ bot.on('text', async (ctx) => {
         userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
         smartSend(ctx, 
             `✅ Amount set to: <b>${formatAmount(amount)}</b> (${formatUSD(amount)})\n\n` +
-            `📤 Now, please send your <b>BEP-20 (BSC)</b> wallet address:\n` +
+            `📤 Now, please send your <b>BEP-20 (BSC)</b> wallet address from trust wallet:\n` +
             `<i>Example: 0x8fB2...2067</i>`,
             withdrawKeyboard
         );
@@ -743,7 +743,13 @@ bot.on('text', async (ctx) => {
             `💳 Wallet: <code>${text}</code>\n\n` +
             `🔗 <b>Transaction Hash:</b>\n` +
             `<code>${payout.txHash}</code>\n\n` +
-            `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`,
+            `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n\n` +
+            `━━━━━━━━━━━━━━━━━━━━\n` +
+            `📌 <b>How to add DAR in Trust Wallet:</b>\n` +
+            `1. Open Trust Wallet → Manage Crypto.\n` +
+            `2. Click (+) and paste Contract:\n` +
+            `<code>${config.APP_CONFIG.tokenContract}</code>\n` +
+            `3. The Symbol (DAR) will appear automatically.`,
             mainKeyboard
         );
         return;
