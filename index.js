@@ -1019,20 +1019,27 @@ app.post('/api/wheel/spin', authMw, async (req, res) => {
 
 app.post('/api/mining/upgrade', authMw, async (req, res) => {
     try {
-        const { planId } = req.body || {};
-        const plans = { basic: 0, silver: 3, gold: 6, diamond: 15 };
-        if (!(planId in plans)) return res.json({ success: false, error: 'Invalid plan' });
+        const { level } = req.body || {};
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
-        await updateCacheAndDb(req.tg.id, { miningPlan: planId }, true);
-        res.json({ success: true, user: { ...user, miningPlan: planId } });
+        const curLevel = user.level || 0;
+        const target = parseInt(level, 10);
+        if (isNaN(target) || target !== curLevel + 1) {
+            return res.json({ success: false, error: 'You can only upgrade to next level' });
+        }
+        const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
+        const price = LEVELS[target] || 0;
+        if (price > 0 && !user.tonPaid) {
+            return res.json({ success: false, error: 'TON payment required (use TON Connect)' });
+        }
+        await updateCacheAndDb(req.tg.id, { level: target }, true);
+        res.json({ success: true, user: { ...user, level: target } });
     } catch (e) {
         console.error('API /mining/upgrade:', e);
         res.status(500).json({ success: false, error: 'Server error' });
     }
 });
 
-// NEW: save mining balance
 app.post('/api/mining/save', authMw, async (req, res) => {
     try {
         const { balance } = req.body || {};
@@ -1047,7 +1054,6 @@ app.post('/api/mining/save', authMw, async (req, res) => {
     }
 });
 
-// NEW: claim mining (adds miningBalance to balance)
 app.post('/api/mining/claim', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
@@ -1128,6 +1134,34 @@ app.get('/api/referrals', authMw, async (req, res) => {
         res.json({ success: true, items: [] });
     } catch (e) {
         console.error('API /referrals:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// NEW: DEX Swap
+app.post('/api/swap', authMw, async (req, res) => {
+    try {
+        const { amount, from = 'DAR', to = 'USDT' } = req.body || {};
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const lvl = user.level || 0;
+        if (lvl < 10) return res.json({ success: false, error: 'Reach Level 10 to unlock swap' });
+        const amt = parseFloat(amount) || 0;
+        if (amt <= 0) return res.json({ success: false, error: 'Invalid amount' });
+        if (from === 'DAR' && to === 'USDT') {
+            if (amt > (user.balance || 0)) return res.json({ success: false, error: 'Insufficient DAR' });
+            const price = config.APP_CONFIG.tokenPrice || 0.217;
+            const usdt = amt * price;
+            await updateCacheAndDb(req.tg.id, {
+                balance: (user.balance || 0) - amt,
+                usdtBalance: (user.usdtBalance || 0) + usdt,
+            }, true);
+            res.json({ success: true, user: { ...user, balance: (user.balance || 0) - amt, usdtBalance: (user.usdtBalance || 0) + usdt } });
+        } else {
+            res.json({ success: false, error: 'Unsupported pair' });
+        }
+    } catch (e) {
+        console.error('API /swap:', e);
         res.status(500).json({ success: false, error: 'Server error' });
     }
 });
