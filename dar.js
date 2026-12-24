@@ -137,7 +137,7 @@ async function apiRequest(path, { method = 'GET', body } = {}) {
 // BOOT
 // ==========================================
 async function boot() {
-  const res = await apiRequest('/init');
+  const res = await apiRequest('/init', { method: 'POST' });
   if (!res.success) {
     showToast(res.error || 'Connection failed');
     return;
