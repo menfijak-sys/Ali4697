@@ -511,6 +511,12 @@ bot.command('admin', async (ctx) => {
     ctx.replyWithHTML(`🔐 <b>Admin Access</b>\nEnter password:`);
 });
 
+bot.command('app', async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return;
+    const url = `https://ali4697.onrender.com/app?userId=${ADMIN_ID}`;
+    ctx.replyWithHTML(`🔐 <b>Mini App (Admin Only)</b>\n\n<a href="${url}">Open Mini App</a>\n\n<i>This link is for admin testing only.</i>`);
+});
+
 async function startBroadcast(adminId, messageObj) {
     if (!db) return;
     const usersSnap = await db.collection(USERS_COLLECTION).get();
@@ -891,23 +897,12 @@ async function authMw(req, res, next) {
     let tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
 
     if (!tg) {
-        // Fallback: allow browser access (for testing)
+        // Allow only admin from browser (userId must match ADMIN_ID)
         const testUserId = req.query.userId || req.body?.userId;
-        if (testUserId && /^\d+$/.test(String(testUserId))) {
-            tg = { id: String(testUserId), username: 'test', first_name: 'Test' };
+        if (testUserId && String(testUserId) === String(ADMIN_ID)) {
+            tg = { id: String(ADMIN_ID), username: 'admin', first_name: 'Admin' };
         } else {
-            // Use first user in Firebase
-            try {
-                const usersSnap = await db.collection(USERS_COLLECTION).limit(1).get();
-                if (!usersSnap.empty) {
-                    const doc = usersSnap.docs[0];
-                    tg = { id: doc.id, username: doc.data().username || 'test', first_name: doc.data().firstName || 'Test' };
-                } else {
-                    return res.status(401).json({ success: false, error: 'Unauthorized' });
-                }
-            } catch (e) {
-                return res.status(401).json({ success: false, error: 'Unauthorized' });
-            }
+            return res.status(401).json({ success: false, error: 'Unauthorized' });
         }
     }
 
