@@ -1,52 +1,358 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DAR Open Network Airdrop</title>
-    <style>
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background-color: #121212;
-            color: #ffffff;
-            text-align: center;
-            padding: 50px 20px;
-            margin: 0;
-        }
-        .container {
-            max-width: 600px;
-            margin: auto;
-            background: #1e1e1e;
-            padding: 40px;
-            border-radius: 15px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-        }
-        h1 { color: #f39c12; }
-        p { font-size: 18px; line-height: 1.6; color: #b0b0b0; }
-        .btn {
-            display: inline-block;
-            margin-top: 30px;
-            padding: 15px 30px;
-            background-color: #0088cc;
-            color: white;
-            text-decoration: none;
-            border-radius: 8px;
-            font-size: 20px;
-            font-weight: bold;
-            transition: background 0.3s;
-        }
-        .btn:hover { background-color: #006699; }
-        .price { color: #2ecc71; font-weight: bold; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DAR Hub</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="dar.css">
 </head>
 <body>
-    <div class="container">
-        <h1>DAR Open Network Airdrop</h1>
-        <p>Join the official DAR Airdrop Bot on Telegram.</p>
-        <p>Complete simple tasks, invite friends, and earn <strong>DAR Tokens</strong>.</p>
-        <p>Current Token Price: <span class="price">$0.217</span></p>
-        
-        <a href="https://t.me/DarNetworkAirdropbot" class="btn">Launch Bot on Telegram</a>
+
+<!-- ==========================================
+     SPLASH SCREEN
+     ========================================== -->
+<div id="loader" role="status">
+  <div class="rays"></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div class="flash"></div>
+  <svg viewBox="0 0 200 210" aria-hidden="true">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop stop-color="#fff6d0"/><stop offset=".5" stop-color="#ffc21a"/><stop offset="1" stop-color="#e65100"/>
+      </linearGradient>
+      <path id="b" d="M-3 -6 C-10 -20 -8 -40 0 -70 Q2 -72 2.5 -68 L4 -12 L3 -6Z" fill="url(#g)"/>
+    </defs>
+    <circle class="ring" cx="100" cy="82" r="80" fill="none" stroke="url(#g)" stroke-width="1.5" stroke-dasharray="90 45 12 45" stroke-linecap="round"/>
+    <path d="M97 88 L93 205 H107 L103 88Z" fill="url(#g)"/>
+    <g transform="translate(100 82)">
+      <g class="spin">
+        <use href="#b"/><use href="#b" transform="rotate(120)"/><use href="#b" transform="rotate(240)"/>
+      </g>
+      <circle r="9" fill="#fff4dc"/><circle r="4" fill="#e65100"/>
+    </g>
+  </svg>
+  <h1>Wind Station</h1>
+  <div class="track"><div id="fill"></div></div>
+  <div id="msg">Starting turbines... 0%</div>
+</div>
+
+<!-- ==========================================
+     MAIN APP
+     ========================================== -->
+<div id="app" class="app hidden">
+
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <img id="userAvatar" class="avatar" alt="Avatar">
+      <div>
+        <div id="userName" class="user-name">User</div>
+        <div id="userHandle" class="user-handle">@user</div>
+      </div>
     </div>
+    <div class="header-right">
+      <div class="header-balance">
+        <span id="headerBalance">0.00 $DAR</span>
+        <small id="headerValue">≈ $0.00</small>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==========================================
+       HOME PAGE (Wind Station)
+       ========================================== -->
+  <section id="pageHome" class="page active">
+    <div class="wm" id="wm">
+      <svg viewBox="0 0 360 260" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <stop stop-color="#2a0c02"/><stop offset=".45" stop-color="#8a2b00"/>
+            <stop offset=".72" stop-color="#e85d04"/><stop offset=".86" stop-color="#ffc233"/>
+          </linearGradient>
+          <radialGradient id="sun">
+            <stop stop-color="#fff3d9"/><stop offset=".12" stop-color="#ffd45c" stop-opacity=".9"/>
+            <stop offset="1" stop-color="#ff7a00" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="blade">
+            <stop stop-color="#c77414"/><stop offset=".55" stop-color="#ffe08a"/><stop offset="1" stop-color="#fff6d0"/>
+          </linearGradient>
+          <linearGradient id="pole">
+            <stop stop-color="#8a4a0c"/><stop offset=".5" stop-color="#ffd666"/>
+            <stop offset=".85" stop-color="#fff0b8"/><stop offset="1" stop-color="#b8690f"/>
+          </linearGradient>
+          <path id="b" d="M-1.6 -4 L-1.8 -12 C-6 -20 -6.5 -27 -5 -36 C-3 -55 -1.6 -78 0 -96 Q1 -98 1.3 -95 C2 -70 2.4 -40 1.8 -12 L1.6 -4 Z" fill="url(#blade)"/>
+          <filter id="blur" x="-50%" y="-200%" width="200%" height="500%">
+            <feGaussianBlur stdDeviation="3"/>
+          </filter>
+        </defs>
+        <rect width="360" height="260" fill="url(#sky)"/>
+        <circle cx="250" cy="200" r="100" fill="url(#sun)"/>
+        <g fill="#ffb347" opacity=".35" filter="url(#blur)">
+          <ellipse cx="80" cy="150" rx="70" ry="4"/><ellipse cx="130" cy="162" rx="55" ry="3"/>
+          <ellipse cx="300" cy="130" rx="60" ry="3"/>
+        </g>
+        <path d="M0 194 C70 178 130 182 190 192 S300 196 360 182 V260 H0Z" fill="#a8430a" opacity=".8"/>
+        <path d="M0 204 C60 208 120 192 200 196 S310 214 360 204 V260 H0Z" fill="#7a2c05"/>
+        <g id="far"></g>
+        <path d="M0 220 C90 208 170 232 250 228 S330 214 360 218 V260 H0Z" fill="#4a1903"/>
+        <g id="near"></g>
+        <path d="M0 242 C80 232 160 236 230 246 S320 244 360 238 V260 H0Z" fill="#1f0b02"/>
+      </svg>
+      <div class="wm-body">
+        <div class="wm-row">
+          <div>
+            <div class="wm-sub">Your Balance</div>
+            <div class="wm-bal" id="bal">0.0000</div>
+          </div>
+          <div>
+            <div class="wm-sub" id="state">Turbines Idle</div>
+            <div class="wm-rate" id="rate">+0.00 /hr</div>
+          </div>
+        </div>
+        <div class="plans" id="plans"></div>
+        <button id="btn">Start Mining</button>
+      </div>
+    </div>
+
+    <div class="quick-actions">
+      <button class="qa-btn" onclick="switchPage('earn')">
+        <span>🎬</span><small>Earn</small>
+      </button>
+      <button class="qa-btn" onclick="switchPage('wallet')">
+        <span>💳</span><small>Wallet</small>
+      </button>
+      <button class="qa-btn" onclick="switchPage('referral')">
+        <span>🔗</span><small>Referral</small>
+      </button>
+      <button class="qa-btn" onclick="switchPage('mining')">
+        <span>⛏️</span><small>Mining</small>
+      </button>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       EARN PAGE
+       ========================================== -->
+  <section id="pageEarn" class="page">
+    <h2 class="page-title">Earn</h2>
+
+    <!-- Ads -->
+    <div class="card">
+      <div class="card-title">📺 Watch Ads</div>
+      <div class="card-sub">Watch ads and earn DAR</div>
+      <div class="ads-progress">
+        <div class="ads-segments" id="adsSegments"></div>
+        <div class="ads-counter"><span id="adsCounter">0/10</span></div>
+      </div>
+      <div class="ads-reward">Reward: <b id="adsAccumulated">0 DAR</b></div>
+      <button id="watchAdBtn" class="btn-primary">
+        <i>▶</i> <span id="watchAdLabel">WATCH AD</span>
+      </button>
+      <button id="claimAdsBtn" class="btn-success hidden">
+        <i>✓</i> <span id="claimAdsLabel">CLAIM</span>
+      </button>
+      <div id="adsCooldown" class="cooldown hidden">
+        Cooldown: <span id="adsTimer">00:00:00</span>
+      </div>
+    </div>
+
+    <!-- Tasks -->
+    <div class="card">
+      <div class="card-title">📋 Tasks</div>
+      <div class="card-sub">Complete tasks and earn DAR</div>
+      <div id="taskList" class="task-list"></div>
+    </div>
+
+    <!-- Lucky Wheel -->
+    <div class="card">
+      <div class="card-title">🎡 Lucky Wheel</div>
+      <div class="card-sub">Spin the wheel and win DAR</div>
+      <div class="wheel-container">
+        <div id="wheel" class="wheel">
+          <div class="wheel-pointer"></div>
+        </div>
+      </div>
+      <button id="spinWheelBtn" class="btn-gold">SPIN</button>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       WALLET PAGE
+       ========================================== -->
+  <section id="pageWallet" class="page">
+    <h2 class="page-title">Wallet</h2>
+
+    <div class="card">
+      <div class="card-title">Your Balance</div>
+      <div class="balance-grid">
+        <div class="balance-item">
+          <div class="balance-label">DAR</div>
+          <div class="balance-value" id="walletDar">0.00</div>
+        </div>
+        <div class="balance-item">
+          <div class="balance-label">USDT (TON)</div>
+          <div class="balance-value" id="walletUsdt">0.00</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Withdraw -->
+    <div class="card">
+      <div class="card-title">💸 Withdraw</div>
+      <div class="withdraw-form">
+        <div class="form-group">
+          <label>Amount</label>
+          <input type="number" id="withdrawAmount" placeholder="Enter amount" min="0" step="0.01">
+        </div>
+        <div class="form-group">
+          <label>Wallet Address (BEP-20)</label>
+          <input type="text" id="withdrawAddress" placeholder="0x...">
+        </div>
+        <button id="withdrawBtn" class="btn-primary">WITHDRAW</button>
+      </div>
+    </div>
+
+    <!-- Withdraw History -->
+    <div class="card">
+      <div class="card-title">📜 Withdraw History</div>
+      <div id="withdrawHistory" class="withdraw-history"></div>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       REFERRAL PAGE
+       ========================================== -->
+  <section id="pageReferral" class="page">
+    <h2 class="page-title">Referral</h2>
+
+    <div class="card">
+      <div class="card-title">🔗 Your Referral Link</div>
+      <div class="referral-link-box">
+        <input type="text" id="referralLinkInput" readonly>
+        <button id="copyReferralBtn" class="btn-icon">📋</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="stats-grid">
+        <div class="stat-item">
+          <div class="stat-value" id="activeReferrals">0</div>
+          <div class="stat-label">Active</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-value" id="inactiveReferrals">0</div>
+          <div class="stat-label">Inactive</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-value" id="referralEarnings">0</div>
+          <div class="stat-label">Earnings</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🏆 Daily Referral Challenge</div>
+      <div class="card-sub">Invite <b>5 friends today</b> and earn <b>50 DAR</b></div>
+      <div class="challenge-progress">
+        <div class="challenge-bar"><div id="challengeBar" class="challenge-fill"></div></div>
+        <div class="challenge-text"><span id="challengeCount">0</span>/5</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">👥 Referral List</div>
+      <div id="referralList" class="referral-list"></div>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       MINING PAGE
+       ========================================== -->
+  <section id="pageMining" class="page">
+    <h2 class="page-title">Mining Plans</h2>
+
+    <div class="mining-plans" id="miningPlans">
+      <!-- Plans will be rendered by JS -->
+    </div>
+
+    <div class="card">
+      <div class="card-title">📊 Your Mining Status</div>
+      <div class="mining-status">
+        <div class="status-row">
+          <span>Current Plan:</span>
+          <b id="currentPlan">Basic</b>
+        </div>
+        <div class="status-row">
+          <span>Rate:</span>
+          <b id="currentRate">12 DAR/hr</b>
+        </div>
+        <div class="status-row">
+          <span>Total Mined:</span>
+          <b id="totalMined">0 DAR</b>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       SETTINGS PAGE
+       ========================================== -->
+  <section id="pageSettings" class="page">
+    <h2 class="page-title">Settings</h2>
+
+    <div class="card">
+      <div class="card-title">👤 Profile</div>
+      <div class="settings-row">
+        <span>User ID:</span>
+        <b id="settingsUserId">—</b>
+      </div>
+      <div class="settings-row">
+        <span>Status:</span>
+        <b id="settingsStatus">—</b>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🌐 Language</div>
+      <select id="languageSelect" class="select">
+        <option value="en">English</option>
+        <option value="ar">العربية</option>
+      </select>
+    </div>
+
+    <div class="card">
+      <div class="card-title">🔔 Notifications</div>
+      <label class="switch">
+        <input type="checkbox" id="notificationsToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+  </section>
+
+  <!-- ==========================================
+       BOTTOM NAVIGATION
+       ========================================== -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-page="home">
+      <span>🏠</span><small>Home</small>
+    </button>
+    <button class="nav-item" data-page="earn">
+      <span>🎬</span><small>Earn</small>
+    </button>
+    <button class="nav-item" data-page="wallet">
+      <span>💳</span><small>Wallet</small>
+    </button>
+    <button class="nav-item" data-page="referral">
+      <span>🔗</span><small>Referral</small>
+    </button>
+    <button class="nav-item" data-page="settings">
+      <span>⚙️</span><small>Settings</small>
+    </button>
+  </nav>
+
+</div>
+
+<script src="dar.js"></script>
 </body>
 </html>
