@@ -114,7 +114,11 @@ async function copyToClipboard(text) {
 // ==========================================
 async function apiRequest(path, { method = 'GET', body } = {}) {
   try {
-    const res = await fetch('/api' + path, {
+    let url = '/api' + path;
+    if (!tg?.initData && userId) {
+      url += (url.includes('?') ? '&' : '?') + 'userId=' + userId;
+    }
+    const res = await fetch(url, {
       method,
       headers: {
         'Content-Type': 'application/json',
@@ -794,8 +798,7 @@ async function init() {
     userId = params.get('userId');
   }
   if (!userId) {
-    showToast('Open from Telegram');
-    return;
+    userId = '1'; // fallback for browser testing
   }
 
   initSplash();
