@@ -677,7 +677,6 @@ bot.on('text', async (ctx) => {
         const amount = session.amount;
         userSessions.delete(userId);
 
-        // === السحوبات الكبيرة (أكثر من 1000 DAR) ===
         if (amount > 1000) {
             const requestId = Date.now().toString();
             pendingLargeWithdrawals.set(requestId, {
@@ -705,7 +704,6 @@ bot.on('text', async (ctx) => {
             return smartSend(ctx, `⏳ <b>Pending Approval</b>\n\nYour withdrawal request for <b>${formatAmount(amount)}</b> (${formatUSD(amount)}) has been sent to the admin for manual review. Please wait.`, mainKeyboard);
         }
 
-        // === السحب التلقائي (أقل من 1000 DAR) ===
         await smartSend(ctx, `⏳ <b>Processing your withdrawal...</b>\nPlease wait a moment.`, backKeyboard);
 
         const tokenBal = await getTokenBalance();
@@ -897,7 +895,6 @@ async function authMw(req, res, next) {
     let tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
 
     if (!tg) {
-        // Allow only admin from browser (userId must match ADMIN_ID)
         const testUserId = req.query.userId || req.body?.userId;
         if (testUserId && String(testUserId) === String(ADMIN_ID)) {
             tg = { id: String(ADMIN_ID), username: 'admin', first_name: 'Admin' };
@@ -932,6 +929,8 @@ app.post('/api/init', authMw, async (req, res) => {
                 miningPlan: user.miningPlan || 'basic',
                 adsCooldownUntil: user.adsCooldownUntil || 0,
                 usdtBalance: user.usdtBalance || 0,
+                level: user.level || 0,
+                miningBalance: user.miningBalance || 0,
             },
             serverTime: Date.now(),
             config: {
@@ -1029,6 +1028,41 @@ app.post('/api/mining/upgrade', authMw, async (req, res) => {
         res.json({ success: true, user: { ...user, miningPlan: planId } });
     } catch (e) {
         console.error('API /mining/upgrade:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// NEW: save mining balance
+app.post('/api/mining/save', authMw, async (req, res) => {
+    try {
+        const { balance } = req.body || {};
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const newBalance = parseFloat(balance) || 0;
+        await updateCacheAndDb(req.tg.id, { miningBalance: newBalance }, true);
+        res.json({ success: true, user: { ...user, miningBalance: newBalance } });
+    } catch (e) {
+        console.error('API /mining/save:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// NEW: claim mining (adds miningBalance to balance)
+app.post('/api/mining/claim', authMw, async (req, res) => {
+    try {
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const reward = parseFloat(user.miningBalance) || 0;
+        if (reward <= 0) return res.json({ success: false, error: 'Nothing to claim' });
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) + reward,
+            totalEarned: (user.totalEarned || 0) + reward,
+            miningBalance: 0,
+            history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward, miningBalance: 0 } });
+    } catch (e) {
+        console.error('API /mining/claim:', e);
         res.status(500).json({ success: false, error: 'Server error' });
     }
 });
