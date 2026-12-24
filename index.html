@@ -5,13 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DAR Hub</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="//libtl.com/sdk.js" data-zone="12562579" data-sdk="show_12562579"></script>
 <link rel="stylesheet" href="dar.css">
 </head>
 <body>
 
-<!-- ==========================================
-     SPLASH SCREEN
-     ========================================== -->
+<!-- SPLASH -->
 <div id="loader" role="status">
   <div class="rays"></div>
   <canvas id="fx" aria-hidden="true"></canvas>
@@ -37,12 +36,9 @@
   <div id="msg">Starting turbines... 0%</div>
 </div>
 
-<!-- ==========================================
-     MAIN APP
-     ========================================== -->
+<!-- APP -->
 <div id="app" class="app hidden">
 
-  <!-- Header -->
   <header class="app-header">
     <div class="header-left">
       <img id="userAvatar" class="avatar" alt="Avatar">
@@ -59,9 +55,7 @@
     </div>
   </header>
 
-  <!-- ==========================================
-       HOME PAGE (Wind Station)
-       ========================================== -->
+  <!-- HOME -->
   <section id="pageHome" class="page active">
     <div class="wm" id="wm">
       <svg viewBox="0 0 360 260" aria-hidden="true">
@@ -116,28 +110,17 @@
     </div>
 
     <div class="quick-actions">
-      <button class="qa-btn" onclick="switchPage('earn')">
-        <span>🎬</span><small>Earn</small>
-      </button>
-      <button class="qa-btn" onclick="switchPage('wallet')">
-        <span>💳</span><small>Wallet</small>
-      </button>
-      <button class="qa-btn" onclick="switchPage('referral')">
-        <span>🔗</span><small>Referral</small>
-      </button>
-      <button class="qa-btn" onclick="switchPage('mining')">
-        <span>⛏️</span><small>Mining</small>
-      </button>
+      <button class="qa-btn" onclick="switchPage('earn')"><span>🎬</span><small>Earn</small></button>
+      <button class="qa-btn" onclick="switchPage('wallet')"><span>💳</span><small>Wallet</small></button>
+      <button class="qa-btn" onclick="switchPage('referral')"><span>🔗</span><small>Referral</small></button>
+      <button class="qa-btn" onclick="switchPage('mining')"><span>⛏️</span><small>Levels</small></button>
     </div>
   </section>
 
-  <!-- ==========================================
-       EARN PAGE
-       ========================================== -->
+  <!-- EARN -->
   <section id="pageEarn" class="page">
     <h2 class="page-title">Earn</h2>
 
-    <!-- Ads -->
     <div class="card">
       <div class="card-title">📺 Watch Ads</div>
       <div class="card-sub">Watch ads and earn DAR</div>
@@ -146,40 +129,28 @@
         <div class="ads-counter"><span id="adsCounter">0/10</span></div>
       </div>
       <div class="ads-reward">Reward: <b id="adsAccumulated">0 DAR</b></div>
-      <button id="watchAdBtn" class="btn-primary">
-        <i>▶</i> <span id="watchAdLabel">WATCH AD</span>
-      </button>
-      <button id="claimAdsBtn" class="btn-success hidden">
-        <i>✓</i> <span id="claimAdsLabel">CLAIM</span>
-      </button>
-      <div id="adsCooldown" class="cooldown hidden">
-        Cooldown: <span id="adsTimer">00:00:00</span>
-      </div>
+      <button id="watchAdBtn" class="btn-primary"><i>▶</i> <span id="watchAdLabel">WATCH AD</span></button>
+      <button id="claimAdsBtn" class="btn-success hidden"><i>✓</i> <span id="claimAdsLabel">CLAIM</span></button>
+      <div id="adsCooldown" class="cooldown hidden">Cooldown: <span id="adsTimer">00:00:00</span></div>
     </div>
 
-    <!-- Tasks -->
     <div class="card">
       <div class="card-title">📋 Tasks</div>
       <div class="card-sub">Complete tasks and earn DAR</div>
       <div id="taskList" class="task-list"></div>
     </div>
 
-    <!-- Lucky Wheel -->
     <div class="card">
       <div class="card-title">🎡 Lucky Wheel</div>
       <div class="card-sub">Spin the wheel and win DAR</div>
       <div class="wheel-container">
-        <div id="wheel" class="wheel">
-          <div class="wheel-pointer"></div>
-        </div>
+        <div id="wheel" class="wheel"><div class="wheel-pointer"></div></div>
       </div>
       <button id="spinWheelBtn" class="btn-gold">SPIN</button>
     </div>
   </section>
 
-  <!-- ==========================================
-       WALLET PAGE
-       ========================================== -->
+  <!-- WALLET -->
   <section id="pageWallet" class="page">
     <h2 class="page-title">Wallet</h2>
 
@@ -190,14 +161,34 @@
           <div class="balance-label">DAR</div>
           <div class="balance-value" id="walletDar">0.00</div>
         </div>
-        <div class="balance-item">
+        <div class="balance-item" id="usdtBox">
           <div class="balance-label">USDT (TON)</div>
           <div class="balance-value" id="walletUsdt">0.00</div>
+          <div class="balance-lock" id="usdtLock">🔒 Level 10</div>
         </div>
       </div>
     </div>
 
-    <!-- Withdraw -->
+    <!-- DEX SWAP -->
+    <div class="card" id="swapCard">
+      <div class="card-title">🔄 DEX Swap</div>
+      <div class="card-sub">Convert DAR ↔ USDT (Level 10+)</div>
+      <div class="swap-form">
+        <div class="form-group">
+          <label>Amount (DAR)</label>
+          <input type="number" id="swapAmount" placeholder="0.00" min="0" step="0.01">
+        </div>
+        <div class="swap-icons">
+          <img src="https://s2.coinmarketcap.com/static/img/coins/64x64/825.png" alt="DAR" class="swap-icon">
+          <span>→</span>
+          <img src="https://s2.coinmarketcap.com/static/img/coins/64x64/11374.png" alt="USDT" class="swap-icon">
+        </div>
+        <button id="swapBtn" class="btn-primary">SWAP</button>
+        <div id="swapLock" class="swap-lock">🔒 Reach Level 10 to unlock</div>
+      </div>
+    </div>
+
+    <!-- WITHDRAW -->
     <div class="card">
       <div class="card-title">💸 Withdraw</div>
       <div class="withdraw-form">
@@ -213,16 +204,13 @@
       </div>
     </div>
 
-    <!-- Withdraw History -->
     <div class="card">
       <div class="card-title">📜 Withdraw History</div>
       <div id="withdrawHistory" class="withdraw-history"></div>
     </div>
   </section>
 
-  <!-- ==========================================
-       REFERRAL PAGE
-       ========================================== -->
+  <!-- REFERRAL -->
   <section id="pageReferral" class="page">
     <h2 class="page-title">Referral</h2>
 
@@ -236,18 +224,9 @@
 
     <div class="card">
       <div class="stats-grid">
-        <div class="stat-item">
-          <div class="stat-value" id="activeReferrals">0</div>
-          <div class="stat-label">Active</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-value" id="inactiveReferrals">0</div>
-          <div class="stat-label">Inactive</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-value" id="referralEarnings">0</div>
-          <div class="stat-label">Earnings</div>
-        </div>
+        <div class="stat-item"><div class="stat-value" id="activeReferrals">0</div><div class="stat-label">Active</div></div>
+        <div class="stat-item"><div class="stat-value" id="inactiveReferrals">0</div><div class="stat-label">Inactive</div></div>
+        <div class="stat-item"><div class="stat-value" id="referralEarnings">0</div><div class="stat-label">Earnings</div></div>
       </div>
     </div>
 
@@ -266,53 +245,31 @@
     </div>
   </section>
 
-  <!-- ==========================================
-       MINING PAGE
-       ========================================== -->
+  <!-- MINING (LEVELS) -->
   <section id="pageMining" class="page">
-    <h2 class="page-title">Mining Plans</h2>
+    <h2 class="page-title">Levels</h2>
 
-    <div class="mining-plans" id="miningPlans">
-      <!-- Plans will be rendered by JS -->
-    </div>
+    <div class="mining-plans" id="miningPlans"></div>
 
     <div class="card">
       <div class="card-title">📊 Your Mining Status</div>
       <div class="mining-status">
-        <div class="status-row">
-          <span>Current Plan:</span>
-          <b id="currentPlan">Basic</b>
-        </div>
-        <div class="status-row">
-          <span>Rate:</span>
-          <b id="currentRate">12 DAR/hr</b>
-        </div>
-        <div class="status-row">
-          <span>Total Mined:</span>
-          <b id="totalMined">0 DAR</b>
-        </div>
+        <div class="status-row"><span>Current Level:</span><b id="currentPlan">0</b></div>
+        <div class="status-row"><span>Rate:</span><b id="currentRate">5 DAR/hr</b></div>
+        <div class="status-row"><span>Total Mined:</span><b id="totalMined">0 DAR</b></div>
       </div>
+      <button id="claimMiningBtn" class="btn-primary">CLAIM (with ad)</button>
     </div>
   </section>
 
-  <!-- ==========================================
-       SETTINGS PAGE
-       ========================================== -->
+  <!-- SETTINGS -->
   <section id="pageSettings" class="page">
     <h2 class="page-title">Settings</h2>
-
     <div class="card">
       <div class="card-title">👤 Profile</div>
-      <div class="settings-row">
-        <span>User ID:</span>
-        <b id="settingsUserId">—</b>
-      </div>
-      <div class="settings-row">
-        <span>Status:</span>
-        <b id="settingsStatus">—</b>
-      </div>
+      <div class="settings-row"><span>User ID:</span><b id="settingsUserId">—</b></div>
+      <div class="settings-row"><span>Status:</span><b id="settingsStatus">—</b></div>
     </div>
-
     <div class="card">
       <div class="card-title">🌐 Language</div>
       <select id="languageSelect" class="select">
@@ -320,7 +277,6 @@
         <option value="ar">العربية</option>
       </select>
     </div>
-
     <div class="card">
       <div class="card-title">🔔 Notifications</div>
       <label class="switch">
@@ -330,25 +286,13 @@
     </div>
   </section>
 
-  <!-- ==========================================
-       BOTTOM NAVIGATION
-       ========================================== -->
+  <!-- BOTTOM NAV -->
   <nav class="bottom-nav">
-    <button class="nav-item active" data-page="home">
-      <span>🏠</span><small>Home</small>
-    </button>
-    <button class="nav-item" data-page="earn">
-      <span>🎬</span><small>Earn</small>
-    </button>
-    <button class="nav-item" data-page="wallet">
-      <span>💳</span><small>Wallet</small>
-    </button>
-    <button class="nav-item" data-page="referral">
-      <span>🔗</span><small>Referral</small>
-    </button>
-    <button class="nav-item" data-page="settings">
-      <span>⚙️</span><small>Settings</small>
-    </button>
+    <button class="nav-item active" data-page="home"><span>🏠</span><small>Home</small></button>
+    <button class="nav-item" data-page="earn"><span>🎬</span><small>Earn</small></button>
+    <button class="nav-item" data-page="wallet"><span>💳</span><small>Wallet</small></button>
+    <button class="nav-item" data-page="referral"><span>🔗</span><small>Referral</small></button>
+    <button class="nav-item" data-page="settings"><span>⚙️</span><small>Settings</small></button>
   </nav>
 
 </div>
