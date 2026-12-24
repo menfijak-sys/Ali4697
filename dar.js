@@ -12,17 +12,43 @@ if (tg) {
 }
 
 // ==========================================
+// LEVELS (0 → 25)
+// ==========================================
+const LEVELS = [
+  { level: 0,  rate: 5,   price: 0 },
+  { level: 1,  rate: 6,   price: 0.2 },
+  { level: 2,  rate: 7,   price: 0.3 },
+  { level: 3,  rate: 8,   price: 0.4 },
+  { level: 4,  rate: 16,  price: 0.5 },
+  { level: 5,  rate: 18,  price: 0.6 },
+  { level: 6,  rate: 20,  price: 0.7 },
+  { level: 7,  rate: 22,  price: 0.8 },
+  { level: 8,  rate: 44,  price: 0.9 },
+  { level: 9,  rate: 48,  price: 1.0 },
+  { level: 10, rate: 52,  price: 1.1 },
+  { level: 11, rate: 56,  price: 1.2 },
+  { level: 12, rate: 112, price: 1.3 },
+  { level: 13, rate: 120, price: 1.4 },
+  { level: 14, rate: 128, price: 1.5 },
+  { level: 15, rate: 136, price: 1.6 },
+  { level: 16, rate: 272, price: 1.7 },
+  { level: 17, rate: 288, price: 1.8 },
+  { level: 18, rate: 304, price: 1.9 },
+  { level: 19, rate: 320, price: 2.0 },
+  { level: 20, rate: 640, price: 2.1 },
+  { level: 21, rate: 672, price: 2.2 },
+  { level: 22, rate: 704, price: 2.3 },
+  { level: 23, rate: 736, price: 2.4 },
+  { level: 24, rate: 1472, price: 2.5 },
+  { level: 25, rate: 1504, price: 2.6 },
+];
+
+// ==========================================
 // CONFIG
 // ==========================================
 const CONFIG = {
   tokenSymbol: 'DAR',
   tokenPrice: 0.217,
-  MINING_PLANS: [
-    { id: 'basic',   name: 'Basic',   rate: 12,  price: 0,    speed: 90  },
-    { id: 'silver',  name: 'Silver',  rate: 30,  price: 3,    speed: 160 },
-    { id: 'gold',    name: 'Gold',    rate: 75,  price: 6,    speed: 250 },
-    { id: 'diamond', name: 'Diamond', rate: 180, price: 15,   speed: 360 },
-  ],
   ADS_BATCH: 10,
   ADS_REWARD: 20,
   ADS_COOLDOWN: 6 * 60 * 60 * 1000,
@@ -40,8 +66,7 @@ let userId = null;
 let serverOffset = 0;
 let miningActive = false;
 let miningBalance = 0;
-let lastMiningTick = performance.now();
-let activePlanIndex = 0;
+let activeLevel = 0;
 let adWatchedLocal = 0;
 let lastAdTime = 0;
 let isSpinning = false;
@@ -116,7 +141,7 @@ async function copyToClipboard(text) {
 async function showAd() {
   if (typeof show_12562579 !== 'function') {
     console.warn('Monetag not available');
-    return true; // fallback
+    return true;
   }
   try {
     await show_12562579();
@@ -160,24 +185,19 @@ async function apiRequest(path, { method = 'GET', body } = {}) {
 // ==========================================
 async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
-  console.log('🔵 /init response:', res);
   if (!res.success) {
     showToast(res.error || 'Connection failed');
   }
   serverOffset = (res.serverTime || Date.now()) - Date.now();
-  currentUser = res.user || { balance: 0, miningPlan: 'basic', firstName: 'User' };
+  currentUser = res.user || { balance: 0, level: 0, firstName: 'User' };
   userId = currentUser.userId || userId;
 
-  // Rebuild mining balance from user
-  miningBalance = currentUser.balance || 0;
-  activePlanIndex = CONFIG.MINING_PLANS.findIndex(p => p.id === currentUser.miningPlan);
-  if (activePlanIndex < 0) activePlanIndex = 0;
+  miningBalance = currentUser.miningBalance || currentUser.balance || 0;
+  activeLevel = currentUser.level || 0;
 
   renderAll();
-
   const appEl = document.getElementById('app');
   if (appEl) appEl.classList.remove('hidden');
-
   startFrame();
 }
 
@@ -332,18 +352,18 @@ function setMining(v) {
   if (btn) btn.textContent = v ? 'Stop Mining' : 'Start Mining';
   if (state) state.textContent = v ? 'Mining Active' : 'Turbines Idle';
   if (rate) {
-    const plan = CONFIG.MINING_PLANS[activePlanIndex];
-    rate.textContent = `+${(v ? plan.rate : 0).toFixed(2)} /hr`;
+    const lvl = LEVELS[activeLevel] || LEVELS[0];
+    rate.textContent = `+${(v ? lvl.rate : 0).toFixed(2)} /hr`;
   }
   vibrate(v ? 'medium' : 'light');
 }
 
-function setPlan(i) {
-  activePlanIndex = Math.max(0, Math.min(i, CONFIG.MINING_PLANS.length - 1));
+function setLevel(i) {
+  activeLevel = Math.max(0, Math.min(i, LEVELS.length - 1));
   const plansEl = $('plans');
   if (plansEl) {
     [...plansEl.children].forEach((c, n) => {
-      c.setAttribute('aria-pressed', n === activePlanIndex ? 'true' : 'false');
+      c.setAttribute('aria-pressed', n === activeLevel ? 'true' : 'false');
     });
   }
   setMining(miningActive);
@@ -354,22 +374,22 @@ function renderPlans() {
   const plansEl = $('plans');
   if (!plansEl) return;
   plansEl.innerHTML = '';
-  CONFIG.MINING_PLANS.forEach((p, i) => {
+  LEVELS.slice(0, 4).forEach((p, i) => {
     const c = document.createElement('button');
-    c.textContent = p.name;
+    c.textContent = `Lv ${p.level}`;
     c.onclick = () => {
-      if (p.price > 0) return showToast('Upgrade in Mining tab');
-      setPlan(i);
+      if (p.price > 0) return showToast('Upgrade in Levels tab');
+      setLevel(i);
     };
     plansEl.appendChild(c);
   });
 }
 
 function renderMiningStatus() {
-  const plan = CONFIG.MINING_PLANS[activePlanIndex];
+  const lvl = LEVELS[activeLevel] || LEVELS[0];
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
-  set('currentPlan', plan.name);
-  set('currentRate', `${plan.rate} ${CONFIG.tokenSymbol}/hr`);
+  set('currentPlan', lvl.level);
+  set('currentRate', `${lvl.rate} ${CONFIG.tokenSymbol}/hr`);
   set('totalMined', `${(currentUser?.balance || 0).toFixed(2)} ${CONFIG.tokenSymbol}`);
 }
 
@@ -381,8 +401,8 @@ function frame(t) {
   const dt = Math.min((t - lastFrame) / 1000, 0.1);
   lastFrame = t;
 
-  const plan = CONFIG.MINING_PLANS[activePlanIndex];
-  rotorSpeed += ((miningActive ? plan.speed : 18) - rotorSpeed) * Math.min(dt * 0.7, 1);
+  const lvl = LEVELS[activeLevel] || LEVELS[0];
+  rotorSpeed += ((miningActive ? 90 : 18) - rotorSpeed) * Math.min(dt * 0.7, 1);
 
   const blink = t % 2000 < 250 ? 1 : 0.2;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -400,12 +420,11 @@ function frame(t) {
   });
 
   if (miningActive) {
-    miningBalance += plan.rate / 3600 * dt;
+    miningBalance += lvl.rate / 3600 * dt;
   }
   const bal = $('bal');
   if (bal) bal.textContent = miningBalance.toFixed(4);
 
-  // Auto-save every 60 seconds
   if (miningActive && now() - lastSaveTime > 60000) {
     lastSaveTime = now();
     saveMining();
@@ -415,7 +434,7 @@ function frame(t) {
 }
 
 // ==========================================
-// SAVE MINING (API)
+// SAVE MINING
 // ==========================================
 async function saveMining() {
   if (!currentUser) return;
@@ -429,14 +448,14 @@ async function saveMining() {
 }
 
 // ==========================================
-// CLAIM MINING (hourly, with ad)
+// CLAIM MINING (with ad)
 // ==========================================
 async function claimMining() {
   if (!currentUser) return;
-  const res = await apiRequest('/mining/claim', { method: 'POST' });
-  if (!res.success) return showToast(res.error || 'Claim failed');
   const adOk = await showAd();
   if (!adOk) return showToast('Ad not available');
+  const res = await apiRequest('/mining/claim', { method: 'POST' });
+  if (!res.success) return showToast(res.error || 'Claim failed');
   currentUser = res.user || currentUser;
   miningBalance = currentUser.balance || 0;
   renderAll();
@@ -444,7 +463,7 @@ async function claimMining() {
 }
 
 // ==========================================
-// ADS
+// ADS (In-app batch)
 // ==========================================
 function loadAdsState() {
   try {
@@ -506,34 +525,14 @@ async function watchAd() {
   if (lastAdTime && now() - lastAdTime < 30000) {
     return showToast(`Wait ${Math.ceil((30000 - (now() - lastAdTime)) / 1000)}s`);
   }
-  const btn = $('watchAdBtn');
-  const orig = btn?.innerHTML;
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<i>👁</i> <span>Watching (18s)</span>';
-  }
-  let remaining = 18;
-  const iv = setInterval(() => {
-    remaining--;
-    if (remaining > 0 && btn) {
-      btn.innerHTML = `<i>👁</i> <span>Watching (${remaining}s)</span>`;
-    }
-  }, 1000);
-
-  await sleep(18000);
-  clearInterval(iv);
-
+  const adOk = await showAd();
+  if (!adOk) return showToast('Ad not available');
   lastAdTime = now();
   adWatchedLocal = Math.min(adWatchedLocal + 1, CONFIG.ADS_BATCH);
   saveAdsState();
   vibrate('success');
   renderAds();
   showToast(`+${CONFIG.ADS_REWARD / CONFIG.ADS_BATCH} ${CONFIG.tokenSymbol}`);
-
-  if (btn) {
-    btn.disabled = false;
-    btn.innerHTML = orig || '<i>▶</i> <span>WATCH AD</span>';
-  }
 }
 
 async function claimAdsReward() {
@@ -616,11 +615,8 @@ async function spinWheel() {
   const targetIndex = Math.floor(Math.random() * segmentCount);
   const rotation = 360 * 5 + (360 / segmentCount) * targetIndex;
 
-  if (wheel) {
-    wheel.style.transform = `rotate(${rotation}deg)`;
-  }
+  if (wheel) wheel.style.transform = `rotate(${rotation}deg)`;
   vibrate('medium');
-
   await sleep(3200);
 
   const reward = CONFIG.WHEEL_SEGMENTS[targetIndex];
@@ -644,7 +640,11 @@ function renderWallet() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
   set('walletDar', `${(currentUser?.balance || 0).toFixed(2)}`);
   set('walletUsdt', `${(currentUser?.usdtBalance || 0).toFixed(2)}`);
+  const lvl = currentUser?.level || 0;
+  const usdtLock = $('usdtLock');
+  if (usdtLock) usdtLock.style.display = lvl >= 10 ? 'none' : 'block';
 }
+
 async function submitWithdraw() {
   const amount = parseFloat($('withdrawAmount')?.value || '0');
   const address = ($('withdrawAddress')?.value || '').trim();
@@ -688,6 +688,24 @@ async function loadWithdrawHistory() {
       <span class="history-status ${w.status}">${w.status.toUpperCase()}</span>
     </div>
   `).join('');
+}
+
+// ==========================================
+// DEX SWAP (Level 10+)
+// ==========================================
+async function swap() {
+  const amount = parseFloat($('swapAmount')?.value || '0');
+  if (!amount || amount <= 0) return showToast('Enter amount');
+  const lvl = currentUser?.level || 0;
+  if (lvl < 10) return showToast('Reach Level 10 to unlock swap');
+  const res = await apiRequest('/swap', {
+    method: 'POST',
+    body: { amount, from: 'DAR', to: 'USDT' },
+  });
+  if (!res.success) return showToast(res.error || 'Swap failed');
+  currentUser = res.user;
+  showToast(`Swapped ${amount} DAR → USDT`);
+  renderAll();
 }
 
 // ==========================================
@@ -736,17 +754,17 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// MINING PLANS PAGE
+// MINING PLANS PAGE (LEVELS)
 // ==========================================
 function renderMiningPlans() {
   const container = $('miningPlans');
   if (!container) return;
-  container.innerHTML = CONFIG.MINING_PLANS.map((p, i) => `
-    <div class="plan-card ${i === activePlanIndex ? 'current' : ''}" data-plan-index="${i}">
+  container.innerHTML = LEVELS.map((p, i) => `
+    <div class="plan-card ${i === activeLevel ? 'current' : ''}" data-plan-index="${i}">
       <div class="plan-info">
-        <div class="plan-icon">${['⚙️', '🥈', '🥇', '💎'][i] || '⚙️'}</div>
+        <div class="plan-icon">${i === 0 ? '⚙️' : '⭐'}</div>
         <div>
-          <div class="plan-name">${p.name}</div>
+          <div class="plan-name">Level ${p.level}</div>
           <div class="plan-rate">${p.rate} ${CONFIG.tokenSymbol}/hr</div>
         </div>
       </div>
@@ -757,11 +775,11 @@ function renderMiningPlans() {
   container.querySelectorAll('[data-plan-index]').forEach(el => {
     el.onclick = () => {
       const idx = parseInt(el.dataset.planIndex, 10);
-      const plan = CONFIG.MINING_PLANS[idx];
-      if (plan.price > 0 && idx !== activePlanIndex) {
-        upgradePlan(plan);
+      const lvl = LEVELS[idx];
+      if (lvl.price > 0 && idx !== activeLevel) {
+        upgradePlan(lvl);
       } else {
-        setPlan(idx);
+        setLevel(idx);
       }
     };
   });
@@ -769,12 +787,12 @@ function renderMiningPlans() {
 async function upgradePlan(plan) {
   const res = await apiRequest('/mining/upgrade', {
     method: 'POST',
-    body: { planId: plan.id },
+    body: { level: plan.level },
   });
   if (!res.success) return showToast(res.error || 'Upgrade failed');
-  showToast(`Upgraded to ${plan.name}!`);
+  showToast(`Upgraded to Level ${plan.level}!`);
   currentUser = res.user;
-  activePlanIndex = CONFIG.MINING_PLANS.findIndex(p => p.id === plan.id);
+  activeLevel = plan.level;
   renderAll();
 }
 
@@ -834,8 +852,9 @@ function bindEvents() {
   on('withdrawBtn', submitWithdraw);
   on('copyReferralBtn', copyReferral);
   on('spinWheelBtn', spinWheel);
+  on('claimMiningBtn', claimMining);
+  on('swapBtn', swap);
 
-  // Delegation
   document.addEventListener('click', e => {
     const tb = e.target.closest('.task-btn[data-act]');
     if (tb) {
@@ -855,9 +874,7 @@ async function init() {
     const params = new URLSearchParams(location.search);
     userId = params.get('userId');
   }
-  if (!userId) {
-    userId = '1';
-  }
+  if (!userId) userId = '1';
 
   initSplash();
   initRotors();
@@ -865,11 +882,7 @@ async function init() {
   bindEvents();
   loadAdsState();
 
-  try {
-    await boot();
-  } catch (e) {
-    console.error('Boot error:', e);
-  }
+  try { await boot(); } catch (e) { console.error('Boot error:', e); }
   splashReady = true;
 }
 
