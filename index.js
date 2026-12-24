@@ -5,6 +5,7 @@ const cors = require('cors');
 const admin = require('firebase-admin');
 const { Telegraf, Markup } = require('telegraf');
 const { ethers } = require('ethers');
+const crypto = require('crypto');
 const config = require('./config');
 
 const app = express();
@@ -856,11 +857,246 @@ bot.on('photo', async (ctx) => {
 bot.catch((err, ctx) => console.error('Bot error:', ctx.updateType, err));
 
 // ==========================================
-// 12. SERVER
+// 12. MINI APP API (NEW — does not affect the bot)
 // ==========================================
 app.use(cors());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(__dirname));
 
+// Verify Telegram WebApp initData
+function verifyInitData(raw) {
+    if (!raw) return null;
+    try {
+        const p = new URLSearchParams(raw);
+        const hash = p.get('hash');
+        if (!hash) return null;
+        p.delete('hash');
+        const str = [...p.entries()]
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([k, v]) => k + '=' + v)
+            .join('\n');
+        const secret = crypto.createHmac('sha256', 'WebAppData').update(BOT_TOKEN).digest();
+        const computed = crypto.createHmac('sha256', secret).update(str).digest('hex');
+        if (computed !== hash) return null;
+        const ad = +p.get('auth_date');
+        if (!ad || Date.now() / 1000 - ad > 86400) return null;
+        let u;
+        try { u = JSON.parse(p.get('user') || 'null'); } catch { return null; }
+        if (!u?.id) return null;
+        return { id: String(u.id), username: u.username || '', first_name: u.first_name || 'User' };
+    } catch { return null; }
+}
+
+async function authMw(req, res, next) {
+    const hdr = req.headers.authorization || '';
+    const tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
+    if (!tg) return res.status(401).json({ success: false, error: 'Unauthorized' });
+    req.tg = tg;
+    next();
+}
+
+// POST /api/init
+app.post('/api/init', authMw, async (req, res) => {
+    try {
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'Please open the bot first' });
+        res.json({
+            success: true,
+            user: {
+                userId: user.userId,
+                firstName: user.firstName,
+                username: user.username,
+                balance: user.balance || 0,
+                totalEarned: user.totalEarned || 0,
+                inviteCount: user.inviteCount || 0,
+                isVerified: user.isVerified || false,
+                completedTasks: user.completedTasks || [],
+                activeReferrals: user.activeReferrals || 0,
+                inactiveReferrals: user.inactiveReferrals || 0,
+                referralEarnings: user.referralEarnings || 0,
+                dailyReferrals: user.dailyReferrals || 0,
+                miningPlan: user.miningPlan || 'basic',
+                adsCooldownUntil: user.adsCooldownUntil || 0,
+                usdtBalance: user.usdtBalance || 0,
+            },
+            serverTime: Date.now(),
+            config: {
+                tokenSymbol: config.APP_CONFIG.tokenSymbol,
+                tokenPrice: config.APP_CONFIG.tokenPrice,
+                minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount,
+            }
+        });
+    } catch (e) {
+        console.error('API /init:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// POST /api/ads/claim
+app.post('/api/ads/claim', authMw, async (req, res) => {
+    try {
+        const { watchedCount } = req.body || {};
+        const count = Math.min(Math.max(parseInt(watchedCount || 0, 10), 0), 10);
+        if (count < 10) return res.json({ success: false, error: 'Watch all ads first' });
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const reward = 20;
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) + reward,
+            totalEarned: (user.totalEarned || 0) + reward,
+            adsCooldownUntil: Date.now() + 6 * 60 * 60 * 1000,
+            history: [...(user.history || []), { type: 'Ad Reward', amount: reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward } });
+    } catch (e) {
+        console.error('API /ads/claim:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// POST /api/tasks/verify
+app.post('/api/tasks/verify', authMw, async (req, res) => {
+    try {
+        const { taskId } = req.body || {};
+        const tasks = config.APP_CONFIG.tasks || [];
+        const task = tasks.find(t => t.id === taskId);
+        if (!task) return res.json({ success: false, error: 'Task not found' });
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const done = new Set(user.completedTasks || []);
+        if (done.has(taskId)) return res.json({ success: false, error: 'Task already completed' });
+        // Verify chat membership if needed
+        if (task.verify === 'chat' && task.chat) {
+            try {
+                const member = await bot.telegram.getChatMember(task.chat, Number(req.tg.id));
+                if (!['member', 'administrator', 'creator'].includes(member.status)) {
+                    return res.json({ success: false, error: 'Please join the channel first' });
+                }
+            } catch { return res.json({ success: false, error: 'Verification failed' }); }
+        }
+        done.add(taskId);
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) + task.reward,
+            totalEarned: (user.totalEarned || 0) + task.reward,
+            completedTasks: [...done],
+            history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward: task.reward, user: { ...user, balance: (user.balance || 0) + task.reward } });
+    } catch (e) {
+        console.error('API /tasks/verify:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// POST /api/wheel/spin
+app.post('/api/wheel/spin', authMw, async (req, res) => {
+    try {
+        const { reward } = req.body || {};
+        const allowed = [5, 10, 20, 25, 50, 75, 100, 200];
+        if (!allowed.includes(reward)) return res.json({ success: false, error: 'Invalid reward' });
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) + reward,
+            totalEarned: (user.totalEarned || 0) + reward,
+            history: [...(user.history || []), { type: 'Lucky Wheel', amount: reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward } });
+    } catch (e) {
+        console.error('API /wheel/spin:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// POST /api/mining/upgrade
+app.post('/api/mining/upgrade', authMw, async (req, res) => {
+    try {
+        const { planId } = req.body || {};
+        const plans = { basic: 0, silver: 3, gold: 6, diamond: 15 };
+        if (!(planId in plans)) return res.json({ success: false, error: 'Invalid plan' });
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        await updateCacheAndDb(req.tg.id, { miningPlan: planId }, true);
+        res.json({ success: true, user: { ...user, miningPlan: planId } });
+    } catch (e) {
+        console.error('API /mining/upgrade:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// POST /api/withdraw/intent
+app.post('/api/withdraw/intent', authMw, async (req, res) => {
+    try {
+        const { amount, address } = req.body || {};
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        if (!amount || amount < config.APP_CONFIG.minWithdrawAmount) {
+            return res.json({ success: false, error: `Minimum ${config.APP_CONFIG.minWithdrawAmount}` });
+        }
+        if (amount > (user.balance || 0)) {
+            return res.json({ success: false, error: 'Insufficient balance' });
+        }
+        if (!/^0x[a-fA-F0-9]{40}$/.test(address || '')) {
+            return res.json({ success: false, error: 'Invalid address' });
+        }
+        const payout = await sendPayout(address, amount);
+        if (!payout.success) return res.json({ success: false, error: payout.error });
+        const newCount = (user.withdrawCount || 0) + 1;
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) - amount,
+            lastWithdrawAt: Date.now(),
+            walletAddress: address,
+            withdrawCount: newCount,
+            history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
+        }, true);
+        if (WITHDRAWAL_GROUP_ID) {
+            const groupMsg = `🚨 <b>NEW WITHDRAWAL (Mini App)</b> 🚨\n` +
+                             `👤 User: ${escapeHtml(user.firstName)}\n` +
+                             `🆔 ID: <code>${req.tg.id}</code>\n` +
+                             `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
+                             `💳 Wallet: <code>${address}</code>\n` +
+                             `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`;
+            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+        }
+        res.json({ success: true, user: { ...user, balance: (user.balance || 0) - amount }, txHash: payout.txHash });
+    } catch (e) {
+        console.error('API /withdraw/intent:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// GET /api/withdrawals
+app.get('/api/withdrawals', authMw, async (req, res) => {
+    try {
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const items = (user.history || []).filter(h => h.type === 'Withdrawal').slice(-20).map(h => ({
+            amount: Math.abs(h.amount),
+            status: h.txHash ? 'confirmed' : 'pending',
+            createdAt: h.date
+        }));
+        res.json({ success: true, items });
+    } catch (e) {
+        console.error('API /withdrawals:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// GET /api/referrals
+app.get('/api/referrals', authMw, async (req, res) => {
+    try {
+        const items = [];
+        // Not implemented in current data model; return empty for now
+        res.json({ success: true, items });
+    } catch (e) {
+        console.error('API /referrals:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
+});
+
+// ==========================================
+// 13. SERVER
+// ==========================================
 app.get('/', async (req, res) => {
     let totalUsers = 0;
     try {
@@ -902,6 +1138,11 @@ app.get('/', async (req, res) => {
 });
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
+
+// Serve the mini app HTML
+app.get('/app', (req, res) => {
+    res.sendFile(path.join(__dirname, 'index.html'));
+});
 
 app.listen(PORT, () => console.log(`🚀 Server on port ${PORT}`));
 bot.launch().then(() => console.log('🤖 Bot Started'));
