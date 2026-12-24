@@ -144,7 +144,6 @@ async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
   if (!res.success) {
     showToast(res.error || 'Connection failed');
-    // Don't return early — continue with fallback user
   }
   serverOffset = (res.serverTime || Date.now()) - Date.now();
   currentUser = res.user || { balance: 0, miningPlan: 'basic', firstName: 'User' };
@@ -156,6 +155,11 @@ async function boot() {
   if (activePlanIndex < 0) activePlanIndex = 0;
 
   renderAll();
+
+  // Show the app (remove hidden class)
+  const appEl = document.getElementById('app');
+  if (appEl) appEl.classList.remove('hidden');
+
   startFrame();
 }
 
@@ -798,7 +802,7 @@ async function init() {
     userId = params.get('userId');
   }
   if (!userId) {
-    userId = '1'; // fallback for browser testing
+    userId = '1';
   }
 
   initSplash();
