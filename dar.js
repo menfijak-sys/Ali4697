@@ -144,11 +144,11 @@ async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
   if (!res.success) {
     showToast(res.error || 'Connection failed');
-    return;
+    // Don't return early — continue with fallback user
   }
   serverOffset = (res.serverTime || Date.now()) - Date.now();
-  currentUser = res.user;
-  userId = currentUser.userId;
+  currentUser = res.user || { balance: 0, miningPlan: 'basic', firstName: 'User' };
+  userId = currentUser.userId || userId;
 
   // Rebuild mining balance from user
   miningBalance = currentUser.balance || 0;
@@ -807,7 +807,11 @@ async function init() {
   bindEvents();
   loadAdsState();
 
-  await boot();
+  try {
+    await boot();
+  } catch (e) {
+    console.error('Boot error:', e);
+  }
   splashReady = true;
 }
 
