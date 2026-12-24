@@ -45,6 +45,7 @@ let activePlanIndex = 0;
 let adWatchedLocal = 0;
 let lastAdTime = 0;
 let isSpinning = false;
+let lastSaveTime = 0;
 
 const now = () => Date.now() + serverOffset;
 const $ = (id) => document.getElementById(id);
@@ -110,6 +111,23 @@ async function copyToClipboard(text) {
 }
 
 // ==========================================
+// ADS (Monetag)
+// ==========================================
+async function showAd() {
+  if (typeof show_12562579 !== 'function') {
+    console.warn('Monetag not available');
+    return true; // fallback
+  }
+  try {
+    await show_12562579();
+    return true;
+  } catch (e) {
+    console.error('Ad error:', e);
+    return false;
+  }
+}
+
+// ==========================================
 // API
 // ==========================================
 async function apiRequest(path, { method = 'GET', body } = {}) {
@@ -142,6 +160,7 @@ async function apiRequest(path, { method = 'GET', body } = {}) {
 // ==========================================
 async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
+  console.log('🔵 /init response:', res);
   if (!res.success) {
     showToast(res.error || 'Connection failed');
   }
@@ -156,7 +175,6 @@ async function boot() {
 
   renderAll();
 
-  // Show the app (remove hidden class)
   const appEl = document.getElementById('app');
   if (appEl) appEl.classList.remove('hidden');
 
@@ -175,7 +193,6 @@ function initSplash() {
   const msg = $('msg');
   const canvas = $('fx');
 
-  // Particles / wind
   if (canvas) {
     const c = canvas.getContext('2d');
     const R = Math.random;
@@ -227,7 +244,6 @@ function initSplash() {
     })();
   }
 
-  // Progress
   const timer = setInterval(() => {
     splashP = Math.min(splashP + (splashReady ? 6 : 2), splashReady ? 100 : 90);
     if (fill) fill.style.width = splashP + '%';
@@ -389,7 +405,42 @@ function frame(t) {
   const bal = $('bal');
   if (bal) bal.textContent = miningBalance.toFixed(4);
 
+  // Auto-save every 60 seconds
+  if (miningActive && now() - lastSaveTime > 60000) {
+    lastSaveTime = now();
+    saveMining();
+  }
+
   requestAnimationFrame(frame);
+}
+
+// ==========================================
+// SAVE MINING (API)
+// ==========================================
+async function saveMining() {
+  if (!currentUser) return;
+  const res = await apiRequest('/mining/save', {
+    method: 'POST',
+    body: { balance: miningBalance },
+  });
+  if (res.success) {
+    currentUser = res.user || currentUser;
+  }
+}
+
+// ==========================================
+// CLAIM MINING (hourly, with ad)
+// ==========================================
+async function claimMining() {
+  if (!currentUser) return;
+  const res = await apiRequest('/mining/claim', { method: 'POST' });
+  if (!res.success) return showToast(res.error || 'Claim failed');
+  const adOk = await showAd();
+  if (!adOk) return showToast('Ad not available');
+  currentUser = res.user || currentUser;
+  miningBalance = currentUser.balance || 0;
+  renderAll();
+  showToast(`+${res.reward || 0} ${CONFIG.tokenSymbol}`);
 }
 
 // ==========================================
@@ -599,6 +650,9 @@ async function submitWithdraw() {
   const address = ($('withdrawAddress')?.value || '').trim();
   if (!amount || amount <= 0) return showToast('Enter amount');
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) return showToast('Invalid address');
+
+  const adOk = await showAd();
+  if (!adOk) return showToast('Ad not available');
 
   const btn = $('withdrawBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Processing...'; }
