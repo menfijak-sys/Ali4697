@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DAR Hub</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://unpkg.com/@tonconnect/ui@latest/dist/tonconnect-ui.min.js"></script>
 <script src="//libtl.com/sdk.js" data-zone="12562579" data-sdk="show_12562579"></script>
 <link rel="stylesheet" href="dar.css">
 </head>
@@ -50,6 +51,7 @@
         <span id="headerBalance">0.00 $DAR</span>
         <small id="headerValue">≈ $0.00</small>
       </div>
+      <button id="tonBtn" class="ton-btn">Connect TON</button>
     </div>
   </header>
 
@@ -100,54 +102,30 @@
             <div class="wm-rate" id="rate">+0.00 /hr</div>
           </div>
         </div>
-        <div class="plans" id="plans"></div>
-        <button id="btn">Start Mining</button>
+        <div id="fireBelt" class="fire-belt idle">Ready in 00:00:00</div>
       </div>
     </div>
 
-    <!-- LEVEL CARD -->
-    <div class="card" id="levelCard">
-      <div class="card-title">⭐ Level <span id="levelNum">0</span></div>
-      <div class="card-sub">Mining rate: <b id="levelRate">5 DAR/hr</b></div>
-      <div class="card-sub">Next level: <b id="nextPrice">0.2 TON</b></div>
-      <button id="upgradeBtn" class="btn-primary">UPGRADE</button>
-    </div>
+    <!-- LEVELS HORIZONTAL -->
+    <div class="levels-scroll" id="levelsScroll"></div>
 
     <div class="quick-actions">
-      <button class="qa-btn" onclick="switchPage('earn')"><span>🎬</span><small>Earn</small></button>
+      <button class="qa-btn" onclick="switchPage('earn')"><span>🎡</span><small>Lucky</small></button>
       <button class="qa-btn" onclick="switchPage('wallet')"><span>💳</span><small>Wallet</small></button>
       <button class="qa-btn" onclick="switchPage('referral')"><span>🔗</span><small>Referral</small></button>
       <button class="qa-btn" onclick="switchPage('mining')"><span>⛏️</span><small>Levels</small></button>
     </div>
   </section>
 
-  <!-- EARN -->
+  <!-- EARN (Wheel first, then Ads, then Tasks) -->
   <section id="pageEarn" class="page">
     <h2 class="page-title">Earn</h2>
 
-    <div class="card">
-      <div class="card-title">📺 Watch Ads</div>
-      <div class="card-sub">Watch ads and earn DAR</div>
-      <div class="ads-progress">
-        <div class="ads-segments" id="adsSegments"></div>
-        <div class="ads-counter"><span id="adsCounter">0/10</span></div>
-      </div>
-      <div class="ads-reward">Reward: <b id="adsAccumulated">0 DAR</b></div>
-      <button id="watchAdBtn" class="btn-primary"><i>▶</i> <span id="watchAdLabel">WATCH AD</span></button>
-      <button id="claimAdsBtn" class="btn-success hidden"><i>✓</i> <span id="claimAdsLabel">CLAIM</span></button>
-      <div id="adsCooldown" class="cooldown hidden">Cooldown: <span id="adsTimer">00:00:00</span></div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">📋 Tasks</div>
-      <div class="card-sub">Complete tasks and earn DAR</div>
-      <div id="taskList" class="task-list"></div>
-    </div>
-
-    <!-- LUCKY WHEEL (dual) -->
+    <!-- LUCKY WHEEL -->
     <div class="card wheel-card">
       <div class="card-title">🎡 Lucky Wheel</div>
-      <div class="card-sub">Spin the wheel and win DAR or USDT</div>
+      <div class="card-sub">Spin to win DAR or USDT</div>
+      <div class="tickets-bar">🎟️ Tickets: <b id="ticketsCount">0</b></div>
       <div class="wheel-wrap">
         <svg viewBox="-180 -180 360 360" role="img" aria-label="Lucky wheel">
           <circle r="176" fill="#5a1d02" stroke="#ffc21a" stroke-width="5"/>
@@ -163,7 +141,29 @@
       </div>
       <div id="wheelResult" class="wheel-result" aria-live="polite">Spin to win!</div>
       <button id="spinWheelBtn" class="btn-gold">SPIN NOW</button>
+      <button id="buyTicketsBtn" class="btn-primary">BUY TICKETS</button>
       <canvas id="confettiFx" class="confetti-canvas"></canvas>
+    </div>
+
+    <!-- ADS -->
+    <div class="card">
+      <div class="card-title">📺 Watch Ads</div>
+      <div class="card-sub">Watch ads and earn DAR</div>
+      <div class="ads-progress">
+        <div class="ads-segments" id="adsSegments"></div>
+        <div class="ads-counter"><span id="adsCounter">0/10</span></div>
+      </div>
+      <div class="ads-reward">Reward: <b id="adsAccumulated">0 DAR</b></div>
+      <button id="watchAdBtn" class="btn-primary"><i>▶</i> <span id="watchAdLabel">WATCH AD</span></button>
+      <button id="claimAdsBtn" class="btn-success hidden"><i>✓</i> <span id="claimAdsLabel">CLAIM</span></button>
+      <div id="adsCooldown" class="cooldown hidden">Cooldown: <span id="adsTimer">00:00:00</span></div>
+    </div>
+
+    <!-- TASKS -->
+    <div class="card">
+      <div class="card-title">📋 Tasks</div>
+      <div class="card-sub">Complete tasks and earn DAR</div>
+      <div id="taskList" class="task-list"></div>
     </div>
   </section>
 
@@ -234,12 +234,9 @@
     </div>
 
     <div class="card">
-      <div class="card-title">🏆 Daily Referral Challenge</div>
-      <div class="card-sub">Invite <b>5 friends today</b> and earn <b>50 DAR</b></div>
-      <div class="challenge-progress">
-        <div class="challenge-bar"><div id="challengeBar" class="challenge-fill"></div></div>
-        <div class="challenge-text"><span id="challengeCount">0</span>/5</div>
-      </div>
+      <div class="card-title">🏆 Daily Referral Challenges</div>
+      <div class="card-sub">Resets every 24h from start</div>
+      <div id="challengeList"></div>
     </div>
 
     <div class="card">
@@ -248,7 +245,7 @@
     </div>
   </section>
 
-  <!-- MINING (LEVELS) -->
+  <!-- MINING (LEVELS PAGE) -->
   <section id="pageMining" class="page">
     <h2 class="page-title">Levels</h2>
     <div class="mining-plans" id="miningPlans"></div>
@@ -259,7 +256,6 @@
         <div class="status-row"><span>Rate:</span><b id="currentRate">5 DAR/hr</b></div>
         <div class="status-row"><span>Total Mined:</span><b id="totalMined">0 DAR</b></div>
       </div>
-      <button id="claimMiningBtn" class="btn-primary">CLAIM (with ad)</button>
     </div>
   </section>
 
@@ -270,17 +266,7 @@
       <div class="card-title">👤 Profile</div>
       <div class="settings-row"><span>User ID:</span><b id="settingsUserId">—</b></div>
       <div class="settings-row"><span>Status:</span><b id="settingsStatus">—</b></div>
-    </div>
-    <div class="card">
-      <div class="card-title">🌐 Language</div>
-      <select id="languageSelect" class="select">
-        <option value="en">English</option>
-        <option value="ar">العربية</option>
-      </select>
-    </div>
-    <div class="card">
-      <div class="card-title">🔔 Notifications</div>
-      <label class="switch"><input type="checkbox" id="notificationsToggle" checked><span class="slider"></span></label>
+      <div class="settings-row"><span>Total Withdrawn:</span><b id="settingsWithdrawn">0 DAR</b></div>
     </div>
   </section>
 
@@ -308,6 +294,26 @@
     </button>
   </nav>
 
+</div>
+
+<!-- BUY TICKETS MODAL -->
+<div id="buyTicketsModal" class="modal-backdrop hidden">
+  <div class="modal">
+    <div class="modal-title">🎟️ Buy Tickets</div>
+    <div class="package-item" data-pkg="10">
+      <div class="package-info">10 Tickets</div>
+      <div class="package-price">5 TON</div>
+    </div>
+    <div class="package-item" data-pkg="20">
+      <div class="package-info">20 Tickets</div>
+      <div class="package-price">7.5 TON</div>
+    </div>
+    <div class="package-item" data-pkg="40">
+      <div class="package-info">40 Tickets</div>
+      <div class="package-price">15 TON</div>
+    </div>
+    <button id="closeBuyModal" class="modal-close">Close</button>
+  </div>
 </div>
 
 <script src="dar.js"></script>
