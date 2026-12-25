@@ -1,5 +1,5 @@
 // ==========================================
-// DAR HUB - MINI APP LOGIC
+// DAR HUB - MINI APP LOGIC (v2.0 - LEGENDARY)
 // ==========================================
 'use strict';
 
@@ -54,6 +54,7 @@ const CONFIG = {
   ADS_REWARD: 20,
   ADS_COOLDOWN: 6 * 60 * 60 * 1000,
   ADS_MIN_GAP: 18,
+  MINING_COOLDOWN: 60 * 60 * 1000,   // 1 hour
   DAILY_CHALLENGES: [
     { count: 50,  reward: 25  },
     { count: 75,  reward: 50  },
@@ -149,8 +150,22 @@ async function showAd() {
 }
 
 // ==========================================
-// TON CONNECT
+// TON CONNECT (v2 — improved)
 // ==========================================
+function isWalletReady() {
+  return !!(window.tonConnectUI && window.tonConnectUI.connected && window.tonConnectUI.wallet);
+}
+
+function classifyTonError(e) {
+  const code = e?.code ?? e?.errorCode ?? null;
+  const msg = String(e?.message || '');
+  if (code === 300 || /reject/i.test(msg) || /cancel/i.test(msg))
+    return { type: 'rejected', msg: 'Payment cancelled' };
+  if (code === 100 || /unknown app/i.test(msg) || /session/i.test(msg))
+    return { type: 'session', msg: 'Wallet session lost. Please reconnect your wallet and try again.' };
+  return { type: 'generic', msg: msg || 'Transaction failed' };
+}
+
 function initTonConnect() {
   if (typeof window.TON_CONNECT_UI === 'undefined') {
     console.warn('TON_CONNECT_UI not loaded');
@@ -213,7 +228,7 @@ async function onTonBtnClick() {
 }
 
 async function sendTonTransaction(address, amountTon) {
-  if (!window.tonConnectUI) throw new Error('Wallet not connected');
+  if (!isWalletReady()) throw new Error('Wallet not connected');
   const tx = {
     validUntil: Math.floor(Date.now() / 1000) + 360,
     messages: [{
@@ -245,16 +260,24 @@ async function apiRequest(path, { method = 'GET', body } = {}) {
 }
 
 // ==========================================
-// BOOT
+// BOOT (v2 — merge user, don't replace)
 // ==========================================
 async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
   if (!res.success) showToast(res.error || 'Connection failed');
   serverOffset = (res.serverTime || Date.now()) - Date.now();
-  currentUser = res.user || { balance: 0, level: 0, firstName: 'User', tickets: 0, lastMiningClaim: 0 };
+
+  // Preserve existing user data, merge new fields
+  const baseUser = { balance: 0, level: 0, firstName: 'User', tickets: 0, lastMiningClaim: 0 };
+  currentUser = currentUser
+    ? Object.assign({}, currentUser, res.user || {})
+    : Object.assign({}, baseUser, res.user || {});
+
   userId = currentUser.userId || userId;
-  miningBalance = currentUser.miningBalance || currentUser.balance || 0;
+  // Single source of truth: balance only (no separate miningBalance on client)
+  miningBalance = currentUser.balance || 0;
   activeLevel = currentUser.level || 0;
+
   renderAll();
   const appEl = document.getElementById('app');
   if (appEl) appEl.classList.remove('hidden');
@@ -341,6 +364,26 @@ function dropCoin(rotor) {
   coin.animate([{ transform: 'translate(0,0) scale(.3) rotateY(0)', opacity: 0 },{ transform: `translate(${dx * .15}px, -18px) scale(1.15) rotateY(360deg)`, opacity: 1, offset: .2 },{ transform: `translate(${dx}px, ${dy}px) scale(.6) rotateY(1080deg)`, opacity: .9 }], { duration: 1200, easing: 'cubic-bezier(.45,0,.8,.6)' }).onfinish = () => { coin.remove(); bal.animate([{ transform: 'scale(1.12)', color: '#fff0b8' }, { transform: 'scale(1)' }], 250); };
 }
 
+// v2: honest mining state — only ready when elapsed >= cooldown AND balance > 0
+function getMiningData() {
+  if (!currentUser) return { canClaim: false, remainingMs: 0, progress: 0, reward: 0, liveAccrued: 0 };
+  const lvl = LEVELS[activeLevel] || LEVELS[0];
+  const lastClaim = Number(currentUser.lastMiningClaim || 0);
+  const cooldown = CONFIG.MINING_COOLDOWN;
+  const elapsed = Math.max(0, now() - lastClaim);
+  const capped = Math.min(elapsed, cooldown);
+  const progress = cooldown > 0 ? capped / cooldown : 1;
+  const ready = elapsed >= cooldown;
+  const fullReward = lvl.rate;
+  return {
+    canClaim: ready,
+    remainingMs: Math.max(0, cooldown - capped),
+    progress,
+    reward: fullReward,
+    liveAccrued: fullReward * progress
+  };
+}
+
 function renderMiningStatus() {
   const lvl = LEVELS[activeLevel] || LEVELS[0];
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -353,22 +396,29 @@ function renderMiningStatus() {
   const rate = $('rate');
   if (rate) rate.textContent = `+${lvl.rate.toFixed(2)} /hr`;
 
-  // Fire Belt
+  // Fire Belt — v2: only ready when elapsed >= cooldown AND balance > 0
   const belt = $('fireBelt');
   if (belt) {
-    const lastClaim = currentUser?.lastMiningClaim || 0;
-    const elapsed = Math.max(0, now() - lastClaim);
-    const cooldown = 60 * 60 * 1000; // 1 hour
-    if (elapsed >= cooldown) {
+    const md = getMiningData();
+    const hasBalance = (currentUser?.balance || 0) > 0;
+    if (md.canClaim && hasBalance) {
       belt.textContent = `🔥 Ready to Claim! (${lvl.rate} DAR)`;
       belt.className = 'fire-belt ready';
       belt.onclick = claimMining;
     } else {
-      const left = cooldown - elapsed;
-      belt.textContent = `Next claim in ${formatTimeLeft(left)}`;
+      belt.textContent = `Next claim in ${formatTimeLeft(md.remainingMs)}`;
       belt.className = 'fire-belt idle';
       belt.onclick = null;
     }
+  }
+
+  // Progress bar (new)
+  const barWrap = $('miningProgressBar');
+  if (barWrap) {
+    const md = getMiningData();
+    const inner = barWrap.querySelector('i');
+    if (inner) inner.style.width = `${(md.progress * 100).toFixed(1)}%`;
+    barWrap.classList.toggle('ready', md.canClaim);
   }
 
   set('currentPlan', lvl.level);
@@ -398,18 +448,22 @@ function frame(t) {
     }
     if (r.lamp) r.lamp.setAttribute('opacity', blink);
   });
-  const bal = $('bal'); if (bal) bal.textContent = ((currentUser?.balance || 0) + (currentUser?.miningBalance || 0)).toFixed(4);
+  // v2: single source of truth — balance only
+  const bal = $('bal'); if (bal) bal.textContent = (currentUser?.balance || 0).toFixed(4);
   renderMiningStatus();
   requestAnimationFrame(frame);
 }
 
 async function claimMining() {
   if (!currentUser) return;
+  const md = getMiningData();
+  if (!md.canClaim) return showToast('Not ready yet');
+  if ((currentUser?.balance || 0) <= 0) return showToast('Nothing to claim');
   const adOk = await showAd();
   if (!adOk) return showToast('Ad not available');
   const res = await apiRequest('/mining/claim', { method: 'POST' });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  currentUser = res.user || currentUser;
+  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
   miningBalance = currentUser.balance || 0;
   renderAll();
   showToast(`+${res.reward || 0} ${CONFIG.tokenSymbol}`);
@@ -467,8 +521,8 @@ async function claimAdsReward() {
   if (adWatchedLocal < CONFIG.ADS_BATCH) return showToast('Watch all ads first');
   const res = await apiRequest('/ads/claim', { method: 'POST', body: { watchedCount: adWatchedLocal } });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  currentUser = res.user;
-  miningBalance = currentUser.balance;
+  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
+  miningBalance = currentUser.balance || 0;
   resetAdsState();
   vibrate('success');
   showToast(`+${res.reward} ${CONFIG.tokenSymbol}`);
@@ -515,8 +569,8 @@ async function taskAction(taskId, action) {
   if (action === 'verify') {
     const res = await apiRequest('/tasks/verify', { method: 'POST', body: { taskId } });
     if (!res.success) return showToast(res.error || 'Verification failed');
-    currentUser = res.user;
-    miningBalance = currentUser.balance;
+    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
+    miningBalance = currentUser.balance || 0;
     vibrate('success');
     showToast(`+${res.reward} ${CONFIG.tokenSymbol}`);
     renderAll();
@@ -595,7 +649,7 @@ async function spinWheel() {
 
   const res = await apiRequest('/wheel/spin', { method: 'POST', body: apiBody });
   if (res.success) {
-    currentUser = res.user;
+    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
     if (result) result.textContent = `🎉 ${v} × ${mult} = ${total.toLocaleString('en')} ${cur}`;
     vibrate('success');
     confettiFx();
@@ -640,37 +694,42 @@ function renderTickets() {
 }
 
 async function buyTickets(pkg) {
-  if (!tonConnected) return showToast('Connect TON wallet first');
+  if (!isWalletReady()) return showToast('Connect TON wallet first');
   const res = await apiRequest('/tickets/intent', { method: 'POST', body: { tickets: pkg.tickets } });
   if (!res.success) return showToast(res.error || 'Intent failed');
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
     const confirm = await apiRequest('/tickets/confirm', { method: 'POST', body: { requestId: res.requestId, boc } });
     if (!confirm.success) return showToast(confirm.error || 'Confirm failed');
-    currentUser = confirm.user;
+    currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
     showToast(`+${pkg.tickets} tickets!`);
     vibrate('success');
     renderAll();
   } catch (e) {
-    showToast(e.message || 'Payment failed');
+    const c = classifyTonError(e);
+    showToast(c.msg);
   }
 }
 
 // ==========================================
-// WALLET
+// WALLET (v2 — USDT open, no lock)
 // ==========================================
 function renderWallet() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
   set('walletDar', `${(currentUser?.balance || 0).toFixed(2)}`);
   set('walletUsdt', `${(currentUser?.usdtBalance || 0).toFixed(2)}`);
-  const lvl = currentUser?.level || 0;
+
+  // v2: USDT is open — no lock element shown
   const usdtLock = $('usdtLock');
-  if (usdtLock) usdtLock.style.display = lvl >= 10 ? 'none' : 'block';
+  if (usdtLock) usdtLock.style.display = 'none';
+
+  // v2: swap lock hidden — warning only appears on click (Toast)
   const swapLock = $('swapLock');
-  if (swapLock) swapLock.style.display = lvl >= 10 ? 'none' : 'block';
+  if (swapLock) swapLock.style.display = 'none';
+
+  // v2: withdraw lock hidden — warning appears on click (Toast)
   const withdrawLock = $('withdrawLock');
-  const curSel = $('withdrawCurrency');
-  if (withdrawLock && curSel) withdrawLock.classList.toggle('hidden', !(curSel.value === 'USDT' && lvl < 10));
+  if (withdrawLock) withdrawLock.classList.add('hidden');
 }
 
 async function submitWithdraw() {
@@ -688,7 +747,7 @@ async function submitWithdraw() {
   if (res.success) {
     showToast('Withdrawal submitted!');
     vibrate('success');
-    currentUser = res.user;
+    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
     renderAll();
   } else {
     showToast(res.error || 'Withdrawal failed');
@@ -728,13 +787,13 @@ async function swap() {
   if (lvl < 10) return showToast('Reach Level 10 to unlock swap');
   const res = await apiRequest('/swap', { method: 'POST', body: { amount, from: 'DAR', to: 'USDT' } });
   if (!res.success) return showToast(res.error || 'Swap failed');
-  currentUser = res.user;
+  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
   showToast(`Swapped ${amount} DAR → USDT`);
   renderAll();
 }
 
 // ==========================================
-// REFERRAL
+// REFERRAL (v2 — progress bar)
 // ==========================================
 function renderReferral() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -749,8 +808,16 @@ function renderReferral() {
     const dailyCount = currentUser?.dailyReferrals || 0;
     list.innerHTML = CONFIG.DAILY_CHALLENGES.map(ch => {
       const done = dailyCount >= ch.count;
+      const progress = Math.min(dailyCount, ch.count);
+      const pct = Math.min(100, (progress / ch.count) * 100);
       return `<div class="challenge-item ${done ? 'done' : ''}">
-        <div class="challenge-info">Invite <b>${ch.count}</b> friends</div>
+        <div class="challenge-progress">
+          <div class="challenge-progress-text">
+            <span>Invite <b>${ch.count}</b> friends</span>
+            <span><b>${progress}/${ch.count}</b></span>
+          </div>
+          <div class="challenge-bar"><i style="width:${pct}%"></i></div>
+        </div>
         <div class="challenge-reward">${done ? '✅' : ''} ${ch.reward} USDT</div>
       </div>`;
     }).join('');
@@ -825,20 +892,21 @@ function renderMiningPlans() {
 }
 
 async function upgradePlan(plan) {
-  if (!tonConnected) return showToast('Connect TON wallet first');
+  if (!isWalletReady()) return showToast('Connect TON wallet first');
   const res = await apiRequest('/mining/upgrade-intent', { method: 'POST', body: { level: plan.level } });
   if (!res.success) return showToast(res.error || 'Intent failed');
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
     const confirm = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level, boc } });
     if (!confirm.success) return showToast(confirm.error || 'Upgrade failed');
-    currentUser = confirm.user;
+    currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
     activeLevel = plan.level;
     showToast(`Upgraded to Level ${plan.level}!`);
     vibrate('success');
     renderAll();
   } catch (e) {
-    showToast(e.message || 'Payment failed');
+    const c = classifyTonError(e);
+    showToast(c.msg);
   }
 }
 
@@ -921,7 +989,7 @@ function bindEvents() {
 }
 
 // ==========================================
-// INIT
+// INIT (v2 — no '1' fallback)
 // ==========================================
 async function init() {
   userId = tg?.initDataUnsafe?.user?.id?.toString();
@@ -929,7 +997,12 @@ async function init() {
     const params = new URLSearchParams(location.search);
     userId = params.get('userId');
   }
-  if (!userId) userId = '1';
+  // v2: no silent '1' fallback — require real user
+  if (!userId) {
+    console.error('No userId found');
+    showToast('Please open from Telegram');
+    return;
+  }
   initSplash();
   initRotors();
   initWheel();
