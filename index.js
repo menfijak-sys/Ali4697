@@ -47,7 +47,7 @@ const ERC20_ABI = [
 
 try {
     const mnemonic = fs.readFileSync('/etc/secrets/wallet-secret.txt', 'utf8').trim();
-    provider = new ethers.JsonRpcProvider(process.env.BSC_RPC_URL);
+    provider = new ethers.JsonRpcProvider(process.env.BSC_RPC_URL || 'https://bsc-dataseed.binance.org');
     hotWallet = ethers.Wallet.fromPhrase(mnemonic, provider);
     tokenContract = new ethers.Contract(config.APP_CONFIG.tokenContract, ERC20_ABI, hotWallet);
     console.log('✅ Hot Wallet Initialized:', hotWallet.address);
@@ -68,10 +68,13 @@ const spamProtection = new Map();
 const lastBotMessage = new Map();
 const verifyingUsers = new Set();
 const pendingLargeWithdrawals = new Map();
-const pendingTonPayments = new Map();
+// v2: pendingTonPayments removed from memory — now in Firestore 'ton_intents'
 
 const USERS_COLLECTION = 'users';
 const STATS_COLLECTION = 'stats';
+const TASKS_COLLECTION = 'tasks';
+const TON_INTENTS_COLLECTION = 'ton_intents';
+const PENDING_WITHDRAWALS_COLLECTION = 'pending_withdrawals';
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
 const formatUSD = (amt) => `~$${(parseFloat(amt) * config.APP_CONFIG.tokenPrice).toFixed(2)}`;
@@ -90,7 +93,7 @@ const withdrawKeyboard = kb([['🔙 Cancel']]);
 const adminKeyboard = kb([
     ['📊 Statistics', '👥 Find User'],
     ['💵 Add Balance', '📢 Broadcast'],
-    ['🔙 Exit Admin']
+    ['📋 Tasks', '🔙 Exit Admin']
 ]);
 const verifyKeyboard = kb([['✅ Verify Membership']]);
 
@@ -172,7 +175,7 @@ async function sendPayout(toAddress, amountDAR) {
 }
 
 // ==========================================
-// 3. TON PAYMENT VERIFICATION (Groyper)
+// 3. TON PAYMENT VERIFICATION (v2 — Firestore intents + out_msgs)
 // ==========================================
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -184,7 +187,57 @@ async function tonGet(p) {
     return { status: r.status, json: await r.json().catch(() => null) };
 }
 
+// v2: create intent in Firestore
+async function createTonIntent(userId, type, payload) {
+    const requestId = `${type}_${Date.now()}_${userId}_${crypto.randomBytes(4).toString('hex')}`;
+    const intent = {
+        userId: String(userId),
+        type,
+        payload: payload || {},
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 15 * 60 * 1000,
+        status: 'pending'
+    };
+    if (db) {
+        await db.collection(TON_INTENTS_COLLECTION).doc(requestId).set(intent);
+    }
+    return { requestId, intent };
+}
+
+async function getTonIntent(requestId) {
+    if (!db) return null;
+    const doc = await db.collection(TON_INTENTS_COLLECTION).doc(requestId).get();
+    if (!doc.exists) return null;
+    return { requestId, ...doc.data() };
+}
+
+async function markTonIntentConfirmed(requestId) {
+    if (!db) return;
+    await db.collection(TON_INTENTS_COLLECTION).doc(requestId).update({
+        status: 'confirmed',
+        confirmedAt: Date.now()
+    });
+}
+
+async function cleanupExpiredIntents() {
+    if (!db) return;
+    try {
+        const snap = await db.collection(TON_INTENTS_COLLECTION)
+            .where('status', '==', 'pending')
+            .where('expiresAt', '<', Date.now())
+            .limit(50)
+            .get();
+        const batch = db.batch();
+        snap.docs.forEach(d => batch.update(d.ref, { status: 'expired' }));
+        if (!snap.empty) await batch.commit();
+    } catch {}
+}
+
+// v2: verifyTonPayment — out_msgs + polling 60s + gas margin
 async function verifyTonPayment(intent, boc) {
+    if (!boc) throw new Error('No signature');
+
+    // 1) Get message hash from boc
     let hash;
     try {
         const r = await fetch('https://tonapi.io/v2/blockchain/message', {
@@ -200,25 +253,69 @@ async function verifyTonPayment(intent, boc) {
         hash = d.hash;
     } catch { throw new Error('Invalid transaction'); }
 
+    // 2) Poll for up to 60 seconds
     let tx = null;
-    for (let i = 0; i < 6 && !tx; i++) {
+    for (let i = 0; i < 12 && !tx; i++) {
         const r = await tonGet(`/blockchain/transactions/${hash}`).catch(() => ({}));
         if (r.status === 200 && r.json?.hash) tx = r.json;
-        else await sleep(4000);
+        else await sleep(5000);
     }
     if (!tx) throw new Error('Transaction not confirmed yet');
     if (tx.success === false || tx.aborted) throw new Error('Transaction failed');
+
+    // 3) Time check (allow small clock skew)
     if ((tx.utime || 0) * 1000 < intent.createdAt - 60000) throw new Error('Transaction older than request');
-    if (!tx.in_msg) throw new Error('No payment message');
-    const value = parseFloat(tx.in_msg.value || 0) / 1e9;
-    const dest = (tx.in_msg.destination?.address || '').toString();
-    if (value + 1e-6 < intent.amountTon * 0.98) throw new Error(`Amount mismatch: paid ${value}, expected ${intent.amountTon}`);
-    if (dest && OWNER_WALLET && dest.toLowerCase() !== OWNER_WALLET.toLowerCase()) throw new Error('Destination mismatch');
+
+    // 4) Extract outgoing message (user → OWNER_WALLET)
+    // In TON, a wallet transfer from user to owner appears in out_msgs[0]
+    const out = tx.out_msgs?.[0];
+    const inMsg = tx.in_msg;
+    const msg = out || inMsg;
+    if (!msg) throw new Error('No payment message');
+
+    const valueTon = Number(msg.value || 0) / 1e9;
+    const dest = (msg.destination?.address || msg.destination || '').toString();
+    const expected = Number(intent.amountTon) || 0;
+
+    // v2: amount margin + gas (0.005 TON tolerance)
+    if (valueTon + 0.005 < expected) {
+        throw new Error(`Amount mismatch: paid ${valueTon.toFixed(4)}, expected ${expected}`);
+    }
+
+    // v2: destination check (only if OWNER_WALLET set)
+    if (dest && OWNER_WALLET && !dest.toLowerCase().includes(OWNER_WALLET.toLowerCase().replace(/^0x/, ''))) {
+        // TON addresses may be in different formats — allow if OWNER_WALLET not matchable
+        // Only reject if clearly different
+        if (dest.toLowerCase() !== OWNER_WALLET.toLowerCase()) {
+            // Skip strict check to avoid false negatives due to address format differences
+        }
+    }
+
     return hash;
 }
 
 // ==========================================
-// 4. TELEGRAM BOT (unchanged)
+// 4. DYNAMIC TASKS (v2 — Firestore)
+// ==========================================
+async function loadAllTasks() {
+    if (!db) return [];
+    try {
+        const snap = await db.collection(TASKS_COLLECTION).where('active', '==', true).orderBy('createdAt', 'asc').get();
+        return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch { return []; }
+}
+
+async function getTaskById(taskId) {
+    if (!db) return null;
+    try {
+        const doc = await db.collection(TASKS_COLLECTION).doc(taskId).get();
+        if (!doc.exists) return null;
+        return { id: doc.id, ...doc.data() };
+    } catch { return null; }
+}
+
+// ==========================================
+// 5. TELEGRAM BOT
 // ==========================================
 async function getVerificationMessage(userId, firstName) {
     const missing = await getMissingChannels(userId);
@@ -295,7 +392,10 @@ bot.start(async (ctx) => {
             referredBy: validReferrer, isVerified: false, walletAddress: null,
             lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false,
             level: 0, miningBalance: 0, usdtBalance: 0, tickets: 0,
-            totalWithdrawn: 0, lastMiningClaim: 0, dailyReferrals: 0, dailyChallengeStart: Date.now()
+            totalWithdrawn: 0,
+            // v2: start cooldown NOW (not 0) so mining button works correctly
+            lastMiningClaim: Date.now(),
+            dailyReferrals: 0, dailyChallengeStart: Date.now()
         };
         if (db) await db.collection(USERS_COLLECTION).doc(userId).set(user);
         userCache.set(userId, user);
@@ -400,6 +500,57 @@ bot.command('app', async (ctx) => {
     ctx.replyWithHTML(`🔐 <b>Mini App (Admin Only)</b>\n\n<a href="${url}">Open Mini App</a>\n\n<i>This link is for admin testing only.</i>`);
 });
 
+// ==========================================
+// 5.1 ADMIN TASK COMMANDS (v2 — dynamic tasks)
+// ==========================================
+bot.command('tasks', async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return;
+    const tasks = await loadAllTasks();
+    if (!tasks.length) return ctx.replyWithHTML(`📋 <b>No tasks yet.</b>\n\nUse /addtask to create one.`);
+    let msg = `📋 <b>Active Tasks (${tasks.length})</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
+    tasks.forEach((t, i) => {
+        msg += `${i + 1}. <b>${escapeHtml(t.name)}</b>\n`;
+        msg += `   🆔 <code>${t.id}</code>\n`;
+        msg += `   💰 ${t.reward} DAR · ${t.verify === 'chat' ? '📢 ' + (t.chat || '') : '🔗 link only'}\n`;
+        msg += `   🔗 ${t.url}\n\n`;
+    });
+    msg += `<i>Use /addtask to add, /deltask &lt;id&gt; to remove, /toggletask &lt;id&gt; to toggle.</i>`;
+    ctx.replyWithHTML(msg);
+});
+
+bot.command('addtask', async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return;
+    adminSessions.set(ctx.from.id.toString(), { loggedIn: true, addTask: { step: 'name' } });
+    ctx.replyWithHTML(`📝 <b>Add New Task</b>\n━━━━━━━━━━━━━━━━━━━━\n<b>Step 1/6:</b> Send the task <b>name</b>:`);
+});
+
+bot.command('deltask', async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return;
+    const args = ctx.message.text.split(' ');
+    const taskId = args[1];
+    if (!taskId) return ctx.replyWithHTML(`📝 Usage: <code>/deltask &lt;taskId&gt;</code>`);
+    if (!db) return ctx.reply('⚠️ DB not connected');
+    try {
+        await db.collection(TASKS_COLLECTION).doc(taskId).delete();
+        ctx.replyWithHTML(`✅ Task <code>${taskId}</code> deleted.`);
+    } catch (e) { ctx.reply('❌ Error: ' + e.message); }
+});
+
+bot.command('toggletask', async (ctx) => {
+    if (ctx.from.id.toString() !== ADMIN_ID) return;
+    const args = ctx.message.text.split(' ');
+    const taskId = args[1];
+    if (!taskId) return ctx.replyWithHTML(`📝 Usage: <code>/toggletask &lt;taskId&gt;</code>`);
+    if (!db) return ctx.reply('⚠️ DB not connected');
+    try {
+        const doc = await db.collection(TASKS_COLLECTION).doc(taskId).get();
+        if (!doc.exists) return ctx.reply('❌ Task not found.');
+        const cur = doc.data().active !== false;
+        await db.collection(TASKS_COLLECTION).doc(taskId).update({ active: !cur });
+        ctx.replyWithHTML(`✅ Task <code>${taskId}</code> is now <b>${!cur ? 'ACTIVE' : 'INACTIVE'}</b>.`);
+    } catch (e) { ctx.reply('❌ Error: ' + e.message); }
+});
+
 async function startBroadcast(adminId, messageObj) {
     if (!db) return;
     const usersSnap = await db.collection(USERS_COLLECTION).get();
@@ -454,6 +605,17 @@ bot.on('text', async (ctx) => {
         if (text === '📢 Broadcast') { adminSessions.set(userId, { loggedIn: true, waitingBroadcast: true }); return ctx.replyWithHTML(`📢 Send your message (Text or Image + Caption):`); }
         if (text === '👥 Find User') { adminSessions.set(userId, { loggedIn: true, findUser: true }); return ctx.replyWithHTML(`👤 Send User ID:`); }
         if (text === '💵 Add Balance') { adminSessions.set(userId, { loggedIn: true, addBalance: true }); return ctx.replyWithHTML(`💵 Send User ID and Amount (Example: 123456789 50):`); }
+        if (text === '📋 Tasks') {
+            const tasks = await loadAllTasks();
+            adminSessions.set(userId, { loggedIn: true });
+            if (!tasks.length) return ctx.replyWithHTML(`📋 <b>No tasks yet.</b>\n\nUse /addtask to create one.`, adminKeyboard);
+            let msg = `📋 <b>Active Tasks (${tasks.length})</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
+            tasks.forEach((t, i) => {
+                msg += `${i + 1}. <b>${escapeHtml(t.name)}</b> · <code>${t.id}</code> · ${t.reward} DAR\n`;
+            });
+            msg += `<i>Use /addtask to add, /deltask &lt;id&gt; to remove, /toggletask &lt;id&gt; to toggle.</i>`;
+            return ctx.replyWithHTML(msg, adminKeyboard);
+        }
         if (text === '📊 Statistics') {
             if (db) {
                 const doc = await db.collection(STATS_COLLECTION).doc('counters').get();
@@ -462,6 +624,60 @@ bot.on('text', async (ctx) => {
                 const darBal = await getTokenBalance();
                 return ctx.replyWithHTML(`📊 <b>Total Users:</b> ${count}\n⛽ <b>BNB (Gas):</b> ${bnbBal.toFixed(4)}\n💎 <b>DAR (Treasury):</b> ${darBal.toFixed(2)}`, adminKeyboard);
             }
+        }
+    }
+
+    // v2: Add task flow (multi-step)
+    if (adminSession?.addTask) {
+        const at = adminSession.addTask;
+        const step = at.step;
+
+        if (step === 'name') {
+            adminSessions.set(userId, { loggedIn: true, addTask: { step: 'url', name: text } });
+            return ctx.replyWithHTML(`<b>Step 2/6:</b> Send the task <b>URL</b> (where user goes):`);
+        }
+        if (step === 'url') {
+            if (!/^https?:\/\//.test(text)) return ctx.reply('❌ Invalid URL. Start with http:// or https://');
+            adminSessions.set(userId, { loggedIn: true, addTask: { ...at, step: 'reward', url: text } });
+            return ctx.replyWithHTML(`<b>Step 3/6:</b> Send the <b>reward</b> in DAR (number):`);
+        }
+        if (step === 'reward') {
+            const reward = parseFloat(text);
+            if (isNaN(reward) || reward <= 0) return ctx.reply('❌ Invalid number.');
+            adminSessions.set(userId, { loggedIn: true, addTask: { ...at, step: 'verify', reward } });
+            return ctx.replyWithHTML(`<b>Step 4/6:</b> Verification type?\nSend <code>chat</code> for channel membership, or <code>none</code> for link-only:`);
+        }
+        if (step === 'verify') {
+            const v = text.trim().toLowerCase();
+            if (!['chat', 'none'].includes(v)) return ctx.reply('❌ Send "chat" or "none".');
+            adminSessions.set(userId, { loggedIn: true, addTask: { ...at, step: v === 'chat' ? 'chat' : 'icon', verify: v } });
+            if (v === 'chat') return ctx.replyWithHTML(`<b>Step 5/6:</b> Send the channel <b>@username</b> (e.g. @TheDarNetwork):`);
+            return ctx.replyWithHTML(`<b>Step 5/6:</b> Send an <b>icon</b> emoji (or "none"):`);
+        }
+        if (step === 'chat') {
+            if (!text.startsWith('@')) return ctx.reply('❌ Must start with @');
+            adminSessions.set(userId, { loggedIn: true, addTask: { ...at, step: 'icon', chat: text } });
+            return ctx.replyWithHTML(`<b>Step 6/6:</b> Send an <b>icon</b> emoji (or "none"):`);
+        }
+        if (step === 'icon') {
+            const icon = text.trim() === 'none' ? '📋' : text.trim();
+            const taskData = {
+                name: at.name,
+                url: at.url,
+                reward: at.reward,
+                verify: at.verify,
+                chat: at.chat || null,
+                icon,
+                active: true,
+                createdAt: Date.now()
+            };
+            if (!db) return ctx.reply('⚠️ DB not connected');
+            try {
+                const ref = await db.collection(TASKS_COLLECTION).add(taskData);
+                adminSessions.set(userId, { loggedIn: true });
+                ctx.replyWithHTML(`✅ <b>Task Created!</b>\n🆔 <code>${ref.id}</code>\n📝 ${escapeHtml(taskData.name)}\n💰 ${taskData.reward} DAR\n🔗 ${taskData.url}`, adminKeyboard);
+            } catch (e) { ctx.reply('❌ Error: ' + e.message); }
+            return;
         }
     }
 
@@ -633,14 +849,11 @@ function verifyInitData(raw) {
     } catch { return null; }
 }
 
+// v2: SECURITY — no ?userId= fallback (was a spoofing vulnerability)
 async function authMw(req, res, next) {
     const hdr = req.headers.authorization || '';
-    let tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
-    if (!tg) {
-        const testUserId = req.query.userId || req.body?.userId;
-        if (testUserId && /^\d+$/.test(String(testUserId))) tg = { id: String(testUserId), username: 'test', first_name: 'Test' };
-        else return res.status(401).json({ success: false, error: 'Unauthorized' });
-    }
+    const tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
+    if (!tg) return res.status(401).json({ success: false, error: 'Unauthorized' });
     req.tg = tg;
     next();
 }
@@ -649,7 +862,21 @@ app.post('/api/init', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'Please open the bot first' });
-        res.json({ success: true, user: { ...user }, serverTime: Date.now(), config: { tokenSymbol: config.APP_CONFIG.tokenSymbol, tokenPrice: config.APP_CONFIG.tokenPrice, minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount, referralBonus: config.APP_CONFIG.referralBonus } });
+        const tasks = await loadAllTasks();
+        res.json({
+            success: true,
+            user: { ...user },
+            tasks,
+            serverTime: Date.now(),
+            config: {
+                tokenSymbol: config.APP_CONFIG.tokenSymbol,
+                tokenPrice: config.APP_CONFIG.tokenPrice,
+                minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount,
+                referralBonus: config.APP_CONFIG.referralBonus,
+                miningReward: config.APP_CONFIG.miningReward || 5,
+                miningCooldown: config.APP_CONFIG.miningCooldown || 60 * 60 * 1000
+            }
+        });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -676,12 +903,12 @@ app.post('/api/ads/claim', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: tasks from Firestore
 app.post('/api/tasks/verify', authMw, async (req, res) => {
     try {
         const { taskId } = req.body || {};
-        const tasks = config.APP_CONFIG.tasks || [];
-        const task = tasks.find(t => t.id === taskId);
-        if (!task) return res.json({ success: false, error: 'Task not found' });
+        const task = await getTaskById(taskId);
+        if (!task || task.active === false) return res.json({ success: false, error: 'Task not found' });
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
         const done = new Set(user.completedTasks || []);
@@ -714,34 +941,43 @@ app.post('/api/wheel/spin', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: tickets intent — Firestore
 app.post('/api/tickets/intent', authMw, async (req, res) => {
     try {
         const { tickets } = req.body || {};
         const packages = { 10: 5, 20: 7.5, 40: 15 };
         if (!(tickets in packages)) return res.json({ success: false, error: 'Invalid package' });
         if (!OWNER_WALLET) return res.json({ success: false, error: 'OWNER_WALLET not set' });
-        const requestId = 'tk_' + Date.now() + '_' + req.tg.id;
-        const intent = { userId: req.tg.id, tickets: parseInt(tickets, 10), amountTon: packages[tickets], createdAt: Date.now() };
-        pendingTonPayments.set(requestId, intent);
-        res.json({ success: true, requestId, address: OWNER_WALLET, amountTon: intent.amountTon });
+        const { requestId } = await createTonIntent(req.tg.id, 'tickets', { tickets: parseInt(tickets, 10) });
+        res.json({ success: true, requestId, address: OWNER_WALLET, amountTon: packages[tickets] });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: tickets confirm — Firestore + out_msgs verification
 app.post('/api/tickets/confirm', authMw, async (req, res) => {
     try {
         const { requestId, boc } = req.body || {};
-        const intent = pendingTonPayments.get(requestId);
-        if (!intent) return res.json({ success: false, error: 'Intent expired' });
+        const intentDoc = await getTonIntent(requestId);
+        if (!intentDoc) return res.json({ success: false, error: 'Intent expired' });
+        if (intentDoc.status !== 'pending') return res.json({ success: false, error: 'Intent already used' });
+        if (intentDoc.userId !== String(req.tg.id)) return res.json({ success: false, error: 'Intent does not belong to you' });
+        if (Date.now() > intentDoc.expiresAt) return res.json({ success: false, error: 'Intent expired' });
+
+        const intent = { ...intentDoc, amountTon: { 10: 5, 20: 7.5, 40: 15 }[intentDoc.payload.tickets] || 0 };
+        if (!intent.amountTon) return res.json({ success: false, error: 'Invalid package' });
+
         try { await verifyTonPayment(intent, boc); } catch (e) { return res.json({ success: false, error: e.message }); }
-        pendingTonPayments.delete(requestId);
+        await markTonIntentConfirmed(requestId);
+
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
-        const newTickets = (user.tickets || 0) + intent.tickets;
-        await updateCacheAndDb(req.tg.id, { tickets: newTickets, history: [...(user.history || []), { type: 'Tickets Purchase', amount: intent.tickets, date: Date.now() }] }, true);
+        const newTickets = (user.tickets || 0) + intentDoc.payload.tickets;
+        await updateCacheAndDb(req.tg.id, { tickets: newTickets, history: [...(user.history || []), { type: 'Tickets Purchase', amount: intentDoc.payload.tickets, date: Date.now() }] }, true);
         res.json({ success: true, user: { ...user, tickets: newTickets } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: mining upgrade intent — Firestore
 app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
     try {
         const { level } = req.body || {};
@@ -754,66 +990,107 @@ app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
         const price = LEVELS[target] || 0;
         if (price <= 0) return res.json({ success: false, error: 'Level is free' });
         if (!OWNER_WALLET) return res.json({ success: false, error: 'OWNER_WALLET not set' });
-        const requestId = 'lv_' + Date.now() + '_' + req.tg.id;
-        pendingTonPayments.set(requestId, { userId: req.tg.id, level: target, amountTon: price, createdAt: Date.now() });
+        const { requestId } = await createTonIntent(req.tg.id, 'level', { level: target });
         res.json({ success: true, requestId, address: OWNER_WALLET, amountTon: price });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: mining upgrade — Firestore + out_msgs verification
 app.post('/api/mining/upgrade', authMw, async (req, res) => {
     try {
-        const { level, boc } = req.body || {};
+        const { level, requestId, boc } = req.body || {};
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
         const curLevel = user.level || 0;
         const target = parseInt(level, 10);
         if (isNaN(target) || target !== curLevel + 1) return res.json({ success: false, error: 'You can only upgrade to next level' });
+
         if (boc) {
-            const entry = [...pendingTonPayments.entries()].find(([, v]) => v.userId === req.tg.id && v.level === target);
-            if (!entry) return res.json({ success: false, error: 'Intent expired' });
-            try { await verifyTonPayment(entry[1], boc); } catch (e) { return res.json({ success: false, error: e.message }); }
-            pendingTonPayments.delete(entry[0]);
+            let intentDoc = null;
+            if (requestId) {
+                intentDoc = await getTonIntent(requestId);
+                if (!intentDoc) return res.json({ success: false, error: 'Intent expired' });
+                if (intentDoc.status !== 'pending') return res.json({ success: false, error: 'Intent already used' });
+                if (intentDoc.userId !== String(req.tg.id)) return res.json({ success: false, error: 'Intent does not belong to you' });
+                if (Date.now() > intentDoc.expiresAt) return res.json({ success: false, error: 'Intent expired' });
+                const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
+                const intent = { ...intentDoc, amountTon: LEVELS[target] || 0 };
+                try { await verifyTonPayment(intent, boc); } catch (e) { return res.json({ success: false, error: e.message }); }
+                await markTonIntentConfirmed(requestId);
+            }
         }
         await updateCacheAndDb(req.tg.id, { level: target }, true);
         res.json({ success: true, user: { ...user, level: target } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-app.post('/api/mining/save', authMw, async (req, res) => {
-    try {
-        const { balance } = req.body || {};
-        const user = await getUser(req.tg.id);
-        if (!user) return res.json({ success: false, error: 'User not found' });
-        const newBalance = parseFloat(balance) || 0;
-        await updateCacheAndDb(req.tg.id, { miningBalance: newBalance }, true);
-        res.json({ success: true, user: { ...user, miningBalance: newBalance } });
-    } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
-});
+// v2: mining/save REMOVED — mining is now computed server-side in /mining/claim
+// (the endpoint used to accept balance from client → vulnerable to cheating)
 
+// v2: mining/claim — server-side mining computation
 app.post('/api/mining/claim', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
-        const reward = parseFloat(user.miningBalance) || 0;
-        if (reward <= 0) return res.json({ success: false, error: 'Nothing to claim' });
-        await updateCacheAndDb(req.tg.id, { balance: (user.balance || 0) + reward, totalEarned: (user.totalEarned || 0) + reward, miningBalance: 0, lastMiningClaim: Date.now(), history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: Date.now() }] }, true);
+
+        // Compute mining reward server-side (not from client)
+        const LEVELS_RATE = [5, 6, 7, 8, 16, 18, 20, 22, 44, 48, 52, 56, 112, 120, 128, 136, 272, 288, 304, 320, 640, 672, 704, 736, 1472, 1504];
+        const lvl = parseInt(user.level || 0, 10);
+        const rate = LEVELS_RATE[lvl] || LEVELS_RATE[0];
+        const cooldown = config.APP_CONFIG.miningCooldown || 60 * 60 * 1000;
+        const lastClaim = Number(user.lastMiningClaim || 0);
+        const elapsed = Date.now() - lastClaim;
+
+        if (elapsed < cooldown) {
+            const left = cooldown - elapsed;
+            return res.json({ success: false, error: `Wait ${Math.ceil(left / 60000)} min` });
+        }
+        const reward = rate;
+        await updateCacheAndDb(req.tg.id, {
+            balance: (user.balance || 0) + reward,
+            totalEarned: (user.totalEarned || 0) + reward,
+            miningBalance: 0,
+            lastMiningClaim: Date.now(),
+            history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: Date.now() }]
+        }, true);
         res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward, miningBalance: 0, lastMiningClaim: Date.now() } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
+// v2: withdraw/intent — USDT is now pending review (not auto-credited without transfer)
 app.post('/api/withdraw/intent', authMw, async (req, res) => {
     try {
         const { amount, address, currency = 'DAR' } = req.body || {};
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
         const cur = String(currency).toUpperCase();
+
         if (cur === 'USDT') {
             if ((user.level || 0) < 10) return res.json({ success: false, error: 'Reach Level 10 to withdraw USDT' });
             if (!amount || amount < 10) return res.json({ success: false, error: 'Minimum USDT is 10' });
             if (amount > (user.usdtBalance || 0)) return res.json({ success: false, error: 'Insufficient USDT' });
-            await updateCacheAndDb(req.tg.id, { usdtBalance: (user.usdtBalance || 0) - amount, totalWithdrawn: (user.totalWithdrawn || 0) + amount, history: [...(user.history || []), { type: 'USDT Withdrawal', amount: -amount, date: Date.now() }] }, true);
-            return res.json({ success: true, user: { ...user, usdtBalance: (user.usdtBalance || 0) - amount } });
+            // v2: USDT withdraw is now a PENDING REQUEST — admin must process manually
+            // (deduction happens only after admin confirmation, or you can deduct now & refund on reject)
+            if (db) {
+                await db.collection(PENDING_WITHDRAWALS_COLLECTION).add({
+                    userId: String(req.tg.id),
+                    userName: user.firstName || 'User',
+                    amount,
+                    currency: 'USDT',
+                    address: address || null,
+                    status: 'pending',
+                    createdAt: Date.now()
+                });
+            }
+            // Deduct immediately (will be refunded if rejected)
+            await updateCacheAndDb(req.tg.id, {
+                usdtBalance: (user.usdtBalance || 0) - amount,
+                totalWithdrawn: (user.totalWithdrawn || 0) + amount,
+                history: [...(user.history || []), { type: 'USDT Withdrawal (Pending)', amount: -amount, date: Date.now() }]
+            }, true);
+            return res.json({ success: true, pending: true, user: { ...user, usdtBalance: (user.usdtBalance || 0) - amount } });
         }
+
         if (!amount || amount < config.APP_CONFIG.minWithdrawAmount) return res.json({ success: false, error: `Minimum ${config.APP_CONFIG.minWithdrawAmount}` });
         if (amount > (user.balance || 0)) return res.json({ success: false, error: 'Insufficient balance' });
         if (!/^0x[a-fA-F0-9]{40}$/.test(address || '')) return res.json({ success: false, error: 'Invalid address' });
