@@ -53,14 +53,23 @@ const CONFIG = {
   ADS_REWARD: 20,
   ADS_COOLDOWN: 6 * 60 * 60 * 1000,
   ADS_MIN_GAP: 18,
-  DAILY_CHALLENGE_GOAL: 5,
-  DAILY_CHALLENGE_REWARD: 50,
+  DAILY_CHALLENGES: [
+    { count: 50,  reward: 25  },
+    { count: 75,  reward: 50  },
+    { count: 100, reward: 100 },
+    { count: 250, reward: 300 },
+  ],
   WHEEL_PRIZES: [
     [1, 'DAR'], [1, 'USDT'], [10, 'DAR'], [5, 'USDT'],
     [50, 'DAR'], [25, 'USDT'], [100, 'DAR'], [50, 'USDT'],
     [500, 'DAR'], [100, 'USDT'], [1000, 'DAR'], [500, 'USDT']
   ],
   WHEEL_MULTS: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  TICKET_PACKAGES: [
+    { tickets: 10, price: 5   },
+    { tickets: 20, price: 7.5 },
+    { tickets: 40, price: 15  },
+  ],
 };
 
 // ==========================================
@@ -69,7 +78,6 @@ const CONFIG = {
 let currentUser = null;
 let userId = null;
 let serverOffset = 0;
-let miningActive = false;
 let miningBalance = 0;
 let activeLevel = 0;
 let adWatchedLocal = 0;
@@ -77,6 +85,8 @@ let lastAdTime = 0;
 let isSpinning = false;
 let lastSaveTime = 0;
 let bigAngle = 0, smallAngle = 0;
+let tonConnected = false;
+let tonWalletAddress = null;
 
 const now = () => Date.now() + serverOffset;
 const $ = (id) => document.getElementById(id);
@@ -134,6 +144,85 @@ async function showAd() {
   if (typeof show_12562579 !== 'function') return true;
   try { await show_12562579(); return true; }
   catch (e) { console.error('Ad error:', e); return false; }
+}
+
+// ==========================================
+// TON CONNECT
+// ==========================================
+function initTonConnect() {
+  if (typeof window.TON_CONNECT_UI === 'undefined') {
+    console.warn('TON_CONNECT_UI not loaded');
+    return;
+  }
+  try {
+    window.tonConnectUI = new window.TON_CONNECT_UI.TonConnectUI({
+      manifestUrl: location.origin + '/tonconnect-manifest.json',
+      buttonRootId: null,
+      language: 'en'
+    });
+
+    window.tonConnectUI.onStatusChange(async (wallet) => {
+      if (!wallet) {
+        tonConnected = false;
+        tonWalletAddress = null;
+        updateTonBtn();
+        return;
+      }
+      let friendly = wallet.account.address;
+      try {
+        friendly = window.TON_CONNECT_UI.toUserFriendlyAddress(wallet.account.address, false);
+      } catch {}
+      tonConnected = true;
+      tonWalletAddress = friendly;
+      updateTonBtn();
+      await apiRequest('/ton/connect', { method: 'POST', body: { wallet: friendly } });
+    });
+  } catch (e) {
+    console.error('TonConnectUI init error:', e);
+  }
+}
+
+function updateTonBtn() {
+  const btn = $('tonBtn');
+  if (!btn) return;
+  if (tonConnected) {
+    btn.textContent = 'Disconnect';
+    btn.classList.add('connected');
+  } else {
+    btn.textContent = 'Connect TON';
+    btn.classList.remove('connected');
+  }
+}
+
+async function onTonBtnClick() {
+  if (!window.tonConnectUI) return showToast('TON Connect not available');
+  try {
+    if (tonConnected) {
+      await window.tonConnectUI.disconnect();
+      vibrate('light');
+    } else {
+      await window.tonConnectUI.connectWallet();
+      vibrate('medium');
+    }
+  } catch (e) {
+    console.error('TON toggle failed:', e);
+    showToast('Wallet action failed');
+  }
+  updateTonBtn();
+}
+
+async function sendTonTransaction(address, amountTon) {
+  if (!window.tonConnectUI) throw new Error('Wallet not connected');
+  const tx = {
+    validUntil: Math.floor(Date.now() / 1000) + 360,
+    messages: [{
+      address,
+      amount: String(Math.floor(amountTon * 1e9))
+    }]
+  };
+  const result = await window.tonConnectUI.sendTransaction(tx);
+  if (!result?.boc) throw new Error('No signature');
+  return result.boc;
 }
 
 // ==========================================
@@ -220,7 +309,7 @@ function initSplash() {
 }
 
 // ==========================================
-// MINING
+// MINING (no Start button, Fire Belt)
 // ==========================================
 const rotors = [];
 let rotorSpeed = 18;
@@ -251,36 +340,6 @@ function dropCoin(rotor) {
   coin.animate([{ transform: 'translate(0,0) scale(.3) rotateY(0)', opacity: 0 },{ transform: `translate(${dx * .15}px, -18px) scale(1.15) rotateY(360deg)`, opacity: 1, offset: .2 },{ transform: `translate(${dx}px, ${dy}px) scale(.6) rotateY(1080deg)`, opacity: .9 }], { duration: 1200, easing: 'cubic-bezier(.45,0,.8,.6)' }).onfinish = () => { coin.remove(); bal.animate([{ transform: 'scale(1.12)', color: '#fff0b8' }, { transform: 'scale(1)' }], 250); };
 }
 
-function setMining(v) {
-  miningActive = v;
-  const wm = $('wm'), btn = $('btn'), state = $('state'), rate = $('rate');
-  if (wm) wm.classList.toggle('on', v);
-  if (btn) btn.textContent = v ? 'Stop Mining' : 'Start Mining';
-  if (state) state.textContent = v ? 'Mining Active' : 'Turbines Idle';
-  if (rate) { const lvl = LEVELS[activeLevel] || LEVELS[0]; rate.textContent = `+${(v ? lvl.rate : 0).toFixed(2)} /hr`; }
-  vibrate(v ? 'medium' : 'light');
-}
-
-function setLevel(i) {
-  activeLevel = Math.max(0, Math.min(i, LEVELS.length - 1));
-  const plansEl = $('plans');
-  if (plansEl) [...plansEl.children].forEach((c, n) => c.setAttribute('aria-pressed', n === activeLevel ? 'true' : 'false'));
-  setMining(miningActive);
-  renderMiningStatus();
-}
-
-function renderPlans() {
-  const plansEl = $('plans');
-  if (!plansEl) return;
-  plansEl.innerHTML = '';
-  LEVELS.slice(0, 4).forEach((p, i) => {
-    const c = document.createElement('button');
-    c.textContent = `Lv ${p.level}`;
-    c.onclick = () => { if (p.price > 0) return showToast('Upgrade in Levels tab'); setLevel(i); };
-    plansEl.appendChild(c);
-  });
-}
-
 function renderMiningStatus() {
   const lvl = LEVELS[activeLevel] || LEVELS[0];
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -291,6 +350,25 @@ function renderMiningStatus() {
   set('levelRate', `${lvl.rate} DAR/hr`);
   const next = LEVELS[lvl.level + 1];
   set('nextPrice', next ? `${next.price} TON` : 'MAX');
+
+  // Fire Belt
+  const belt = $('fireBelt');
+  if (belt) {
+    const lvlRate = lvl.rate;
+    const lastClaim = currentUser?.lastMiningClaim || 0;
+    const elapsed = Math.max(0, now() - lastClaim);
+    const cooldown = 60 * 60 * 1000; // 1 hour
+    if (elapsed >= cooldown) {
+      belt.textContent = `🔥 Ready to Claim! (${lvlRate} DAR)`;
+      belt.className = 'fire-belt ready';
+      belt.onclick = claimMining;
+    } else {
+      const left = cooldown - elapsed;
+      belt.textContent = `Next claim in ${formatTimeLeft(left)}`;
+      belt.className = 'fire-belt idle';
+      belt.onclick = null;
+    }
+  }
 }
 
 let lastFrame = performance.now();
@@ -299,27 +377,21 @@ function frame(t) {
   const dt = Math.min((t - lastFrame) / 1000, 0.1);
   lastFrame = t;
   const lvl = LEVELS[activeLevel] || LEVELS[0];
-  rotorSpeed += ((miningActive ? 90 : 18) - rotorSpeed) * Math.min(dt * 0.7, 1);
+  const targetSpeed = 20 + lvl.level * 6;
+  rotorSpeed += (targetSpeed - rotorSpeed) * Math.min(dt * 0.7, 1);
   const blink = t % 2000 < 250 ? 1 : 0.2;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   rotors.forEach(r => {
     if (!calm) {
       r.a = (r.a + rotorSpeed * r.k * dt) % 360;
       r.el.setAttribute('transform', `rotate(${r.a})`);
-      if (miningActive && r.front && (r.turn += rotorSpeed * r.k * dt) >= 360) { r.turn -= 360; dropCoin(r.el); }
+      if (r.front && (r.turn += rotorSpeed * r.k * dt) >= 360) { r.turn -= 360; dropCoin(r.el); }
     }
     if (r.lamp) r.lamp.setAttribute('opacity', blink);
   });
-  if (miningActive) miningBalance += lvl.rate / 3600 * dt;
-  const bal = $('bal'); if (bal) bal.textContent = miningBalance.toFixed(4);
-  if (miningActive && now() - lastSaveTime > 60000) { lastSaveTime = now(); saveMining(); }
+  const bal = $('bal'); if (bal) bal.textContent = ((currentUser?.balance || 0) + (currentUser?.miningBalance || 0)).toFixed(4);
+  renderMiningStatus();
   requestAnimationFrame(frame);
-}
-
-async function saveMining() {
-  if (!currentUser) return;
-  const res = await apiRequest('/mining/save', { method: 'POST', body: { balance: miningBalance } });
-  if (res.success) currentUser = res.user || currentUser;
 }
 
 async function claimMining() {
@@ -443,7 +515,7 @@ async function taskAction(taskId, action) {
 }
 
 // ==========================================
-// LUCKY WHEEL (dual)
+// LUCKY WHEEL (dual + tickets)
 // ==========================================
 function buildWheel(el, items, r, colors, draw) {
   const step = 360 / items.length;
@@ -486,6 +558,8 @@ function pickSpin() {
 
 async function spinWheel() {
   if (isSpinning) return;
+  const tickets = currentUser?.tickets || 0;
+  if (tickets <= 0) return showToast('No tickets. Invite friends or buy tickets');
   isSpinning = true;
   const btn = document.getElementById('spinWheelBtn');
   const result = document.getElementById('wheelResult');
@@ -513,7 +587,6 @@ async function spinWheel() {
   const res = await apiRequest('/wheel/spin', { method: 'POST', body: apiBody });
   if (res.success) {
     currentUser = res.user;
-    miningBalance = currentUser.balance || 0;
     if (result) result.textContent = `🎉 ${v} × ${mult} = ${total.toLocaleString('en')} ${cur}`;
     vibrate('success');
     confettiFx();
@@ -547,6 +620,31 @@ function confettiFx() {
     });
     requestAnimationFrame(draw);
   })();
+}
+
+// ==========================================
+// TICKETS
+// ==========================================
+function renderTickets() {
+  const el = $('ticketsCount');
+  if (el) el.textContent = currentUser?.tickets || 0;
+}
+
+async function buyTickets(pkg) {
+  if (!tonConnected) return showToast('Connect TON wallet first');
+  const res = await apiRequest('/tickets/intent', { method: 'POST', body: { tickets: pkg.tickets } });
+  if (!res.success) return showToast(res.error || 'Intent failed');
+  try {
+    const boc = await sendTonTransaction(res.address, res.amountTon);
+    const confirm = await apiRequest('/tickets/confirm', { method: 'POST', body: { requestId: res.requestId, boc } });
+    if (!confirm.success) return showToast(confirm.error || 'Confirm failed');
+    currentUser = confirm.user;
+    showToast(`+${pkg.tickets} tickets!`);
+    vibrate('success');
+    renderAll();
+  } catch (e) {
+    showToast(e.message || 'Payment failed');
+  }
 }
 
 // ==========================================
@@ -616,7 +714,7 @@ async function swap() {
 }
 
 // ==========================================
-// REFERRAL
+// REFERRAL + DAILY CHALLENGES
 // ==========================================
 function renderReferral() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -625,11 +723,19 @@ function renderReferral() {
   set('referralEarnings', Math.floor(currentUser?.referralEarnings || 0).toLocaleString());
   const linkInput = $('referralLinkInput');
   if (linkInput && userId) linkInput.value = `https://t.me/DarNetworkAirdropbot?start=${userId}`;
-  const dailyCount = currentUser?.dailyReferrals || 0;
-  const goal = CONFIG.DAILY_CHALLENGE_GOAL;
-  const bar = $('challengeBar'), count = $('challengeCount');
-  if (bar) bar.style.width = Math.min(100, (dailyCount / goal) * 100) + '%';
-  if (count) count.textContent = Math.min(dailyCount, goal);
+
+  // Daily challenges
+  const list = $('challengeList');
+  if (list) {
+    const dailyCount = currentUser?.dailyReferrals || 0;
+    list.innerHTML = CONFIG.DAILY_CHALLENGES.map(ch => {
+      const done = dailyCount >= ch.count;
+      return `<div class="challenge-item ${done ? 'done' : ''}">
+        <div class="challenge-info">Invite <b>${ch.count}</b> friends</div>
+        <div class="challenge-reward">${done ? '✅' : ''} ${ch.reward} USDT</div>
+      </div>`;
+    }).join('');
+  }
 }
 
 async function copyReferral() {
@@ -655,7 +761,28 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// MINING PLANS (LEVELS)
+// LEVELS HORIZONTAL (Home)
+// ==========================================
+function renderLevelsScroll() {
+  const container = $('levelsScroll');
+  if (!container) return;
+  container.innerHTML = LEVELS.slice(0, 10).map((p, i) => `
+    <div class="level-chip ${i === activeLevel ? 'current' : ''}" data-level="${p.level}">
+      <div class="lv-name">Level ${p.level}</div>
+      <div class="lv-rate">${p.rate} DAR/hr</div>
+      <div class="lv-price">${p.price > 0 ? p.price + ' TON' : 'FREE'}</div>
+    </div>
+  `).join('');
+  container.querySelectorAll('[data-level]').forEach(el => {
+    el.onclick = () => {
+      const lvl = LEVELS.find(l => l.level === parseInt(el.dataset.level, 10));
+      if (lvl && lvl.price > 0 && lvl.level !== activeLevel) upgradePlan(lvl);
+    };
+  });
+}
+
+// ==========================================
+// MINING PLANS PAGE (LEVELS)
 // ==========================================
 function renderMiningPlans() {
   const container = $('miningPlans');
@@ -677,18 +804,26 @@ function renderMiningPlans() {
       const idx = parseInt(el.dataset.planIndex, 10);
       const lvl = LEVELS[idx];
       if (lvl.price > 0 && idx !== activeLevel) upgradePlan(lvl);
-      else setLevel(idx);
     };
   });
 }
 
 async function upgradePlan(plan) {
-  const res = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level } });
-  if (!res.success) return showToast(res.error || 'Upgrade failed');
-  showToast(`Upgraded to Level ${plan.level}!`);
-  currentUser = res.user;
-  activeLevel = plan.level;
-  renderAll();
+  if (!tonConnected) return showToast('Connect TON wallet first');
+  const res = await apiRequest('/mining/upgrade-intent', { method: 'POST', body: { level: plan.level } });
+  if (!res.success) return showToast(res.error || 'Intent failed');
+  try {
+    const boc = await sendTonTransaction(res.address, res.amountTon);
+    const confirm = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level, boc } });
+    if (!confirm.success) return showToast(confirm.error || 'Upgrade failed');
+    currentUser = confirm.user;
+    activeLevel = plan.level;
+    showToast(`Upgraded to Level ${plan.level}!`);
+    vibrate('success');
+    renderAll();
+  } catch (e) {
+    showToast(e.message || 'Payment failed');
+  }
 }
 
 // ==========================================
@@ -721,12 +856,16 @@ function renderAll() {
   set('headerValue', formatUSD(currentUser?.balance || 0));
   renderAds();
   renderTasks();
+  renderTickets();
   renderWallet();
   renderReferral();
   renderMiningStatus();
   renderMiningPlans();
+  renderLevelsScroll();
+  updateTonBtn();
   set('settingsUserId', userId || '—');
   set('settingsStatus', currentUser?.isVerified ? 'Verified ✅' : 'Not Verified');
+  set('settingsWithdrawn', `${(currentUser?.totalWithdrawn || 0).toFixed(2)} DAR`);
 }
 
 // ==========================================
@@ -735,25 +874,27 @@ function renderAll() {
 function bindEvents() {
   document.querySelectorAll('.nav-item').forEach(i => i.addEventListener('click', () => switchPage(i.dataset.page)));
   const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
-  on('btn', () => setMining(!miningActive));
+  on('tonBtn', onTonBtnClick);
   on('watchAdBtn', watchAd);
   on('claimAdsBtn', claimAdsReward);
   on('withdrawBtn', submitWithdraw);
   on('copyReferralBtn', copyReferral);
   on('spinWheelBtn', spinWheel);
-  on('claimMiningBtn', claimMining);
   on('swapBtn', swap);
-  on('upgradeBtn', () => {
-    const next = LEVELS[activeLevel + 1];
-    if (!next) return showToast('Max level reached');
-    upgradePlan(next);
-  });
+  on('buyTicketsBtn', () => $('buyTicketsModal')?.classList.remove('hidden'));
+  on('closeBuyModal', () => $('buyTicketsModal')?.classList.add('hidden'));
   document.addEventListener('click', e => {
     const tb = e.target.closest('.task-btn[data-act]');
     if (tb) {
       const id = tb.closest('[data-task-id]')?.dataset.taskId;
       if (id) taskAction(id, tb.dataset.act);
       return;
+    }
+    const pkg = e.target.closest('.package-item[data-pkg]');
+    if (pkg) {
+      const tickets = parseInt(pkg.dataset.pkg, 10);
+      const p = CONFIG.TICKET_PACKAGES.find(x => x.tickets === tickets);
+      if (p) { $('buyTicketsModal')?.classList.add('hidden'); buyTickets(p); }
     }
   });
 }
@@ -771,7 +912,7 @@ async function init() {
   initSplash();
   initRotors();
   initWheel();
-  renderPlans();
+  initTonConnect();
   bindEvents();
   loadAdsState();
   try { await boot(); } catch (e) { console.error('Boot error:', e); }
