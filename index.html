@@ -25,9 +25,7 @@
     <circle class="ring" cx="100" cy="82" r="80" fill="none" stroke="url(#g)" stroke-width="1.5" stroke-dasharray="90 45 12 45" stroke-linecap="round"/>
     <path d="M97 88 L93 205 H107 L103 88Z" fill="url(#g)"/>
     <g transform="translate(100 82)">
-      <g class="spin">
-        <use href="#b"/><use href="#b" transform="rotate(120)"/><use href="#b" transform="rotate(240)"/>
-      </g>
+      <g class="spin"><use href="#b"/><use href="#b" transform="rotate(120)"/><use href="#b" transform="rotate(240)"/></g>
       <circle r="9" fill="#fff4dc"/><circle r="4" fill="#e65100"/>
     </g>
   </svg>
@@ -76,9 +74,7 @@
             <stop offset=".85" stop-color="#fff0b8"/><stop offset="1" stop-color="#b8690f"/>
           </linearGradient>
           <path id="b" d="M-1.6 -4 L-1.8 -12 C-6 -20 -6.5 -27 -5 -36 C-3 -55 -1.6 -78 0 -96 Q1 -98 1.3 -95 C2 -70 2.4 -40 1.8 -12 L1.6 -4 Z" fill="url(#blade)"/>
-          <filter id="blur" x="-50%" y="-200%" width="200%" height="500%">
-            <feGaussianBlur stdDeviation="3"/>
-          </filter>
+          <filter id="blur" x="-50%" y="-200%" width="200%" height="500%"><feGaussianBlur stdDeviation="3"/></filter>
         </defs>
         <rect width="360" height="260" fill="url(#sky)"/>
         <circle cx="250" cy="200" r="100" fill="url(#sun)"/>
@@ -107,6 +103,14 @@
         <div class="plans" id="plans"></div>
         <button id="btn">Start Mining</button>
       </div>
+    </div>
+
+    <!-- LEVEL CARD -->
+    <div class="card" id="levelCard">
+      <div class="card-title">⭐ Level <span id="levelNum">0</span></div>
+      <div class="card-sub">Mining rate: <b id="levelRate">5 DAR/hr</b></div>
+      <div class="card-sub">Next level: <b id="nextPrice">0.2 TON</b></div>
+      <button id="upgradeBtn" class="btn-primary">UPGRADE</button>
     </div>
 
     <div class="quick-actions">
@@ -140,13 +144,26 @@
       <div id="taskList" class="task-list"></div>
     </div>
 
-    <div class="card">
+    <!-- LUCKY WHEEL (dual) -->
+    <div class="card wheel-card">
       <div class="card-title">🎡 Lucky Wheel</div>
-      <div class="card-sub">Spin the wheel and win DAR</div>
-      <div class="wheel-container">
-        <div id="wheel" class="wheel"><div class="wheel-pointer"></div></div>
+      <div class="card-sub">Spin the wheel and win DAR or USDT</div>
+      <div class="wheel-wrap">
+        <svg viewBox="-180 -180 360 360" role="img" aria-label="Lucky wheel">
+          <circle r="176" fill="#5a1d02" stroke="#ffc21a" stroke-width="5"/>
+          <g id="bulbs"></g>
+          <g class="wheel" id="bigWheel"></g>
+          <circle r="88" fill="#2a0c00" stroke="#ffc21a" stroke-width="4"/>
+          <g class="wheel" id="smallWheel"></g>
+          <circle r="22" fill="#ffc21a" stroke="#fff4dc" stroke-width="3"/>
+          <text y="1" font-size="11" fill="#2a0c00" font-weight="800" text-anchor="middle">SPIN</text>
+          <path d="M-15 -180 H15 L0 -146Z" fill="#fff4dc" stroke="#e65100" stroke-width="3"/>
+          <path d="M-8 -94 H8 L0 -76Z" fill="#fff4dc" stroke="#e65100" stroke-width="2"/>
+        </svg>
       </div>
-      <button id="spinWheelBtn" class="btn-gold">SPIN</button>
+      <div id="wheelResult" class="wheel-result" aria-live="polite">Spin to win!</div>
+      <button id="spinWheelBtn" class="btn-gold">SPIN NOW</button>
+      <canvas id="confettiFx" class="confetti-canvas"></canvas>
     </div>
   </section>
 
@@ -157,10 +174,7 @@
     <div class="card">
       <div class="card-title">Your Balance</div>
       <div class="balance-grid">
-        <div class="balance-item">
-          <div class="balance-label">DAR</div>
-          <div class="balance-value" id="walletDar">0.00</div>
-        </div>
+        <div class="balance-item"><div class="balance-label">DAR</div><div class="balance-value" id="walletDar">0.00</div></div>
         <div class="balance-item" id="usdtBox">
           <div class="balance-label">USDT (TON)</div>
           <div class="balance-value" id="walletUsdt">0.00</div>
@@ -169,15 +183,11 @@
       </div>
     </div>
 
-    <!-- DEX SWAP -->
     <div class="card" id="swapCard">
       <div class="card-title">🔄 DEX Swap</div>
       <div class="card-sub">Convert DAR ↔ USDT (Level 10+)</div>
       <div class="swap-form">
-        <div class="form-group">
-          <label>Amount (DAR)</label>
-          <input type="number" id="swapAmount" placeholder="0.00" min="0" step="0.01">
-        </div>
+        <div class="form-group"><label>Amount (DAR)</label><input type="number" id="swapAmount" placeholder="0.00" min="0" step="0.01"></div>
         <div class="swap-icons">
           <img src="https://s2.coinmarketcap.com/static/img/coins/64x64/825.png" alt="DAR" class="swap-icon">
           <span>→</span>
@@ -188,18 +198,11 @@
       </div>
     </div>
 
-    <!-- WITHDRAW -->
     <div class="card">
       <div class="card-title">💸 Withdraw</div>
       <div class="withdraw-form">
-        <div class="form-group">
-          <label>Amount</label>
-          <input type="number" id="withdrawAmount" placeholder="Enter amount" min="0" step="0.01">
-        </div>
-        <div class="form-group">
-          <label>Wallet Address (BEP-20)</label>
-          <input type="text" id="withdrawAddress" placeholder="0x...">
-        </div>
+        <div class="form-group"><label>Amount</label><input type="number" id="withdrawAmount" placeholder="Enter amount" min="0" step="0.01"></div>
+        <div class="form-group"><label>Wallet Address (BEP-20)</label><input type="text" id="withdrawAddress" placeholder="0x..."></div>
         <button id="withdrawBtn" class="btn-primary">WITHDRAW</button>
       </div>
     </div>
@@ -248,9 +251,7 @@
   <!-- MINING (LEVELS) -->
   <section id="pageMining" class="page">
     <h2 class="page-title">Levels</h2>
-
     <div class="mining-plans" id="miningPlans"></div>
-
     <div class="card">
       <div class="card-title">📊 Your Mining Status</div>
       <div class="mining-status">
@@ -279,20 +280,32 @@
     </div>
     <div class="card">
       <div class="card-title">🔔 Notifications</div>
-      <label class="switch">
-        <input type="checkbox" id="notificationsToggle" checked>
-        <span class="slider"></span>
-      </label>
+      <label class="switch"><input type="checkbox" id="notificationsToggle" checked><span class="slider"></span></label>
     </div>
   </section>
 
   <!-- BOTTOM NAV -->
   <nav class="bottom-nav">
-    <button class="nav-item active" data-page="home"><span>🏠</span><small>Home</small></button>
-    <button class="nav-item" data-page="earn"><span>🎬</span><small>Earn</small></button>
-    <button class="nav-item" data-page="wallet"><span>💳</span><small>Wallet</small></button>
-    <button class="nav-item" data-page="referral"><span>🔗</span><small>Referral</small></button>
-    <button class="nav-item" data-page="settings"><span>⚙️</span><small>Settings</small></button>
+    <button class="nav-item active" data-page="home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <small>Home</small>
+    </button>
+    <button class="nav-item" data-page="earn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      <small>Earn</small>
+    </button>
+    <button class="nav-item" data-page="wallet">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
+      <small>Wallet</small>
+    </button>
+    <button class="nav-item" data-page="referral">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+      <small>Referral</small>
+    </button>
+    <button class="nav-item" data-page="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+      <small>Settings</small>
+    </button>
   </nav>
 
 </div>
