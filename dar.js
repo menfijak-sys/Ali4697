@@ -267,18 +267,15 @@ async function boot() {
   if (!res.success) showToast(res.error || 'Connection failed');
   serverOffset = (res.serverTime || Date.now()) - Date.now();
 
-  // Preserve existing user data, merge new fields
   const baseUser = { balance: 0, level: 0, firstName: 'User', tickets: 0, lastMiningClaim: 0 };
   currentUser = currentUser
     ? Object.assign({}, currentUser, res.user || {})
     : Object.assign({}, baseUser, res.user || {});
 
   userId = currentUser.userId || userId;
-  // Single source of truth: balance only (no separate miningBalance on client)
   miningBalance = currentUser.balance || 0;
   activeLevel = currentUser.level || 0;
 
-  // v2: load tasks from Firestore (returned by /api/init)
   if (Array.isArray(res.tasks)) tasks = res.tasks;
 
   renderAll();
@@ -367,7 +364,6 @@ function dropCoin(rotor) {
   coin.animate([{ transform: 'translate(0,0) scale(.3) rotateY(0)', opacity: 0 },{ transform: `translate(${dx * .15}px, -18px) scale(1.15) rotateY(360deg)`, opacity: 1, offset: .2 },{ transform: `translate(${dx}px, ${dy}px) scale(.6) rotateY(1080deg)`, opacity: .9 }], { duration: 1200, easing: 'cubic-bezier(.45,0,.8,.6)' }).onfinish = () => { coin.remove(); bal.animate([{ transform: 'scale(1.12)', color: '#fff0b8' }, { transform: 'scale(1)' }], 250); };
 }
 
-// v2: honest mining state — only ready when elapsed >= cooldown AND balance > 0
 function getMiningData() {
   if (!currentUser) return { canClaim: false, remainingMs: 0, progress: 0, reward: 0, liveAccrued: 0 };
   const lvl = LEVELS[activeLevel] || LEVELS[0];
@@ -391,15 +387,12 @@ function renderMiningStatus() {
   const lvl = LEVELS[activeLevel] || LEVELS[0];
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
 
-  // Turbines Idle / Active
   const state = $('state');
   if (state) state.textContent = 'Turbines Active';
 
-  // Rate
   const rate = $('rate');
   if (rate) rate.textContent = `+${lvl.rate.toFixed(2)} /hr`;
 
-  // Fire Belt — v2: only ready when elapsed >= cooldown AND balance > 0
   const belt = $('fireBelt');
   if (belt) {
     const md = getMiningData();
@@ -415,7 +408,6 @@ function renderMiningStatus() {
     }
   }
 
-  // Progress bar (new)
   const barWrap = $('miningProgressBar');
   if (barWrap) {
     const md = getMiningData();
@@ -451,7 +443,6 @@ function frame(t) {
     }
     if (r.lamp) r.lamp.setAttribute('opacity', blink);
   });
-  // v2: single source of truth — balance only
   const bal = $('bal'); if (bal) bal.textContent = (currentUser?.balance || 0).toFixed(4);
   renderMiningStatus();
   requestAnimationFrame(frame);
@@ -725,15 +716,12 @@ function renderWallet() {
   set('walletDar', `${(currentUser?.balance || 0).toFixed(2)}`);
   set('walletUsdt', `${(currentUser?.usdtBalance || 0).toFixed(2)}`);
 
-  // v2: USDT is open — no lock element shown
   const usdtLock = $('usdtLock');
   if (usdtLock) usdtLock.style.display = 'none';
 
-  // v2: swap lock hidden — warning only appears on click (Toast)
   const swapLock = $('swapLock');
   if (swapLock) swapLock.style.display = 'none';
 
-  // v2: withdraw lock hidden — warning appears on click (Toast)
   const withdrawLock = $('withdrawLock');
   if (withdrawLock) withdrawLock.classList.add('hidden');
 }
@@ -853,12 +841,12 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// LEVELS
+// LEVELS (UPDATED — show ALL 0 → 25)
 // ==========================================
 function renderLevelsScroll() {
   const container = $('levelsScroll');
   if (!container) return;
-  container.innerHTML = LEVELS.slice(0, 10).map((p, i) => `
+  container.innerHTML = LEVELS.map((p, i) => `
     <div class="level-chip ${i === activeLevel ? 'current' : ''}" data-level="${p.level}">
       <div class="lv-name">Level ${p.level}</div>
       <div class="lv-rate">${p.rate} DAR/hr</div>
@@ -871,6 +859,9 @@ function renderLevelsScroll() {
       if (lvl && lvl.price > 0 && lvl.level !== activeLevel) upgradePlan(lvl);
     };
   });
+  // auto-scroll to current level
+  const current = container.querySelector('.level-chip.current');
+  if (current) current.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
 }
 
 function renderMiningPlans() {
@@ -906,13 +897,11 @@ async function upgradePlan(plan) {
   if (!res.success) return showToast(res.error || 'Intent failed');
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
-    // v3: send requestId so server verifies the payment
     const confirm = await apiRequest('/mining/upgrade', {
       method: 'POST',
       body: { level: plan.level, requestId: res.requestId, boc }
     });
     if (!confirm.success) {
-      // v3: show the REAL error from server
       console.error('Upgrade failed:', confirm.error);
       return showToast(confirm.error || 'Upgrade failed', 5000);
     }
@@ -1006,7 +995,7 @@ function bindEvents() {
 }
 
 // ==========================================
-// INIT (v2 — no '1' fallback)
+// INIT
 // ==========================================
 async function init() {
   userId = tg?.initDataUnsafe?.user?.id?.toString();
@@ -1014,7 +1003,6 @@ async function init() {
     const params = new URLSearchParams(location.search);
     userId = params.get('userId');
   }
-  // v2: no silent '1' fallback — require real user
   if (!userId) {
     console.error('No userId found');
     showToast('Please open from Telegram');
