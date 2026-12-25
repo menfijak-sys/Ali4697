@@ -243,10 +243,8 @@ async function verifyTonPayment(intent, boc) {
 async function loadAllTasks() {
     if (!db) return [];
     try {
-        // v3: no orderBy — avoids composite index requirement
         const snap = await db.collection(TASKS_COLLECTION).where('active', '==', true).get();
         const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        // Sort in JS by createdAt (asc)
         tasks.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
         return tasks;
     } catch (e) {
@@ -296,8 +294,9 @@ async function completeVerification(ctx, userId) {
     if (cur.referredBy && !cur.referralRewarded) {
         const refUser = await getUser(cur.referredBy);
         if (refUser) {
+            const refNewBalance = refUser.balance + config.APP_CONFIG.referralBonus;
             await updateCacheAndDb(cur.referredBy, {
-                balance: refUser.balance + config.APP_CONFIG.referralBonus,
+                balance: refNewBalance,
                 totalEarned: (refUser.totalEarned || 0) + config.APP_CONFIG.referralBonus,
                 inviteCount: (refUser.inviteCount || 0) + 1,
                 tickets: (refUser.tickets || 0) + 1,
@@ -654,9 +653,10 @@ bot.on('text', async (ctx) => {
             const amount = parseFloat(parts[1]);
             const target = await getUser(targetId);
             if (target) {
-                await updateCacheAndDb(targetId, { balance: target.balance + amount }, true);
+                const newBalance = target.balance + amount;
+                await updateCacheAndDb(targetId, { balance: newBalance }, true);
                 adminSessions.set(userId, { loggedIn: true });
-                bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> (${formatUSD(amount)}) from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b> (${formatUSD(target.balance + amount)})`, { parse_mode: 'HTML' }).catch(() => {});
+                bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> (${formatUSD(amount)}) from the Admin!\nYour new balance: <b>${formatAmount(newBalance)}</b> (${formatUSD(newBalance)})`, { parse_mode: 'HTML' }).catch(() => {});
                 return ctx.reply(`✅ Added ${amount} DAR to user ${targetId}. User notified.`, adminKeyboard);
             }
         }
@@ -707,12 +707,14 @@ bot.on('text', async (ctx) => {
             return smartSend(ctx, `❌ <b>Processing Error</b>\nNo funds were deducted. Please try again later.`, mainKeyboard);
         }
         const newCount = (user.withdrawCount || 0) + 1;
+        const newBalance = user.balance - amount;
+        const newTotalWithdrawn = (user.totalWithdrawn || 0) + amount;
         await updateCacheAndDb(userId, {
-            balance: user.balance - amount,
+            balance: newBalance,
             lastWithdrawAt: Date.now(),
             walletAddress: text,
             withdrawCount: newCount,
-            totalWithdrawn: (user.totalWithdrawn || 0) + amount,
+            totalWithdrawn: newTotalWithdrawn,
             history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
         }, true);
         if (WITHDRAWAL_GROUP_ID) {
@@ -738,7 +740,9 @@ bot.action(/^approve_(.+)$/, async (ctx) => {
     if (!payout.success) return ctx.editMessageText(`❌ <b>Payout Failed!</b>\nError: ${payout.error}`, { parse_mode: 'HTML' }).catch(() => {});
     const user = await getUser(request.userId);
     const newCount = (user.withdrawCount || 0) + 1;
-    await updateCacheAndDb(request.userId, { balance: user.balance - request.amount, lastWithdrawAt: Date.now(), walletAddress: request.wallet, withdrawCount: newCount, totalWithdrawn: (user.totalWithdrawn || 0) + request.amount, history: [...(user.history || []), { type: 'Withdrawal', amount: -request.amount, date: Date.now(), txHash: payout.txHash }] }, true);
+    const newBalance = user.balance - request.amount;
+    const newTotalWithdrawn = (user.totalWithdrawn || 0) + request.amount;
+    await updateCacheAndDb(request.userId, { balance: newBalance, lastWithdrawAt: Date.now(), walletAddress: request.wallet, withdrawCount: newCount, totalWithdrawn: newTotalWithdrawn, history: [...(user.history || []), { type: 'Withdrawal', amount: -request.amount, date: Date.now(), txHash: payout.txHash }] }, true);
     pendingLargeWithdrawals.delete(requestId);
     if (WITHDRAWAL_GROUP_ID) {
         const groupMsg = `🚨 <b>NEW WITHDRAWAL (APPROVED)</b> 🚨\n━━━━━━━━━━━━━━━━━━━━\n👤 User: ${escapeHtml(request.userName)}\n🆔 ID: <code>${request.userId}</code>\n💵 Amount: <b>${formatAmount(request.amount)}</b> (${formatUSD(request.amount)})\n💳 Wallet: <code>${request.wallet}</code>\n📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n✅ Status: Confirmed\n🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`;
@@ -845,8 +849,16 @@ app.post('/api/ads/claim', authMw, async (req, res) => {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
         const reward = 20;
-        await updateCacheAndDb(req.tg.id, { balance: (user.balance || 0) + reward, totalEarned: (user.totalEarned || 0) + reward, adsCooldownUntil: Date.now() + 6 * 60 * 60 * 1000, history: [...(user.history || []), { type: 'Ad Reward', amount: reward, date: Date.now() }] }, true);
-        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward } });
+        // v3: حساب القيم الجديدة أولاً
+        const newBalance = (user.balance || 0) + reward;
+        const newTotalEarned = (user.totalEarned || 0) + reward;
+        await updateCacheAndDb(req.tg.id, {
+            balance: newBalance,
+            totalEarned: newTotalEarned,
+            adsCooldownUntil: Date.now() + 6 * 60 * 60 * 1000,
+            history: [...(user.history || []), { type: 'Ad Reward', amount: reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward, user: { ...user, balance: newBalance, totalEarned: newTotalEarned } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -864,8 +876,16 @@ app.post('/api/tasks/verify', authMw, async (req, res) => {
             catch { return res.json({ success: false, error: 'Verification failed' }); }
         }
         done.add(taskId);
-        await updateCacheAndDb(req.tg.id, { balance: (user.balance || 0) + task.reward, totalEarned: (user.totalEarned || 0) + task.reward, completedTasks: [...done], history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }] }, true);
-        res.json({ success: true, reward: task.reward, user: { ...user, balance: (user.balance || 0) + task.reward } });
+        // v3: حساب القيم الجديدة أولاً
+        const newBalance = (user.balance || 0) + task.reward;
+        const newTotalEarned = (user.totalEarned || 0) + task.reward;
+        await updateCacheAndDb(req.tg.id, {
+            balance: newBalance,
+            totalEarned: newTotalEarned,
+            completedTasks: [...done],
+            history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward: task.reward, user: { ...user, balance: newBalance, totalEarned: newTotalEarned } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -878,12 +898,25 @@ app.post('/api/wheel/spin', authMw, async (req, res) => {
         const amt = parseFloat(reward) || 0;
         if (amt <= 0) return res.json({ success: false, error: 'Invalid reward' });
         const newTickets = (user.tickets || 0) - 1;
+        // v3: حساب القيم الجديدة أولاً
         if (type === 'USDT') {
-            await updateCacheAndDb(req.tg.id, { tickets: newTickets, usdtBalance: (user.usdtBalance || 0) + amt, history: [...(user.history || []), { type: 'Lucky Wheel (USDT)', amount: amt, date: Date.now() }] }, true);
-            return res.json({ success: true, reward: amt, user: { ...user, tickets: newTickets, usdtBalance: (user.usdtBalance || 0) + amt } });
+            const newUsdt = (user.usdtBalance || 0) + amt;
+            await updateCacheAndDb(req.tg.id, {
+                tickets: newTickets,
+                usdtBalance: newUsdt,
+                history: [...(user.history || []), { type: 'Lucky Wheel (USDT)', amount: amt, date: Date.now() }]
+            }, true);
+            return res.json({ success: true, reward: amt, user: { ...user, tickets: newTickets, usdtBalance: newUsdt } });
         }
-        await updateCacheAndDb(req.tg.id, { tickets: newTickets, balance: (user.balance || 0) + amt, totalEarned: (user.totalEarned || 0) + amt, history: [...(user.history || []), { type: 'Lucky Wheel', amount: amt, date: Date.now() }] }, true);
-        return res.json({ success: true, reward: amt, user: { ...user, tickets: newTickets, balance: (user.balance || 0) + amt } });
+        const newBalance = (user.balance || 0) + amt;
+        const newTotalEarned = (user.totalEarned || 0) + amt;
+        await updateCacheAndDb(req.tg.id, {
+            tickets: newTickets,
+            balance: newBalance,
+            totalEarned: newTotalEarned,
+            history: [...(user.history || []), { type: 'Lucky Wheel', amount: amt, date: Date.now() }]
+        }, true);
+        return res.json({ success: true, reward: amt, user: { ...user, tickets: newTickets, balance: newBalance, totalEarned: newTotalEarned } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -929,7 +962,6 @@ app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
         const curLevel = user.level || 0;
         const target = parseInt(level, 10);
         if (isNaN(target) || target !== curLevel + 1) return res.json({ success: false, error: 'You can only upgrade to next level' });
-        // ✅ LEVEL 10 = 10 TON
         const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 10, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
         const price = LEVELS[target] || 0;
         if (price <= 0) return res.json({ success: false, error: 'Level is free' });
@@ -956,7 +988,6 @@ app.post('/api/mining/upgrade', authMw, async (req, res) => {
                 if (intentDoc.status !== 'pending') return res.json({ success: false, error: 'Intent already used' });
                 if (intentDoc.userId !== String(req.tg.id)) return res.json({ success: false, error: 'Intent does not belong to you' });
                 if (Date.now() > intentDoc.expiresAt) return res.json({ success: false, error: 'Intent expired' });
-                // ✅ LEVEL 10 = 10 TON
                 const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 10, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
                 const intent = { ...intentDoc, amountTon: LEVELS[target] || 0 };
                 try { await verifyTonPayment(intent, boc); } catch (e) { return res.json({ success: false, error: e.message }); }
@@ -985,14 +1016,18 @@ app.post('/api/mining/claim', authMw, async (req, res) => {
             return res.json({ success: false, error: `Wait ${Math.ceil(left / 60000)} min` });
         }
         const reward = rate;
+        // v3: حساب القيم الجديدة أولاً
+        const newBalance = (user.balance || 0) + reward;
+        const newTotalEarned = (user.totalEarned || 0) + reward;
+        const newLastMiningClaim = Date.now();
         await updateCacheAndDb(req.tg.id, {
-            balance: (user.balance || 0) + reward,
-            totalEarned: (user.totalEarned || 0) + reward,
+            balance: newBalance,
+            totalEarned: newTotalEarned,
             miningBalance: 0,
-            lastMiningClaim: Date.now(),
-            history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: Date.now() }]
+            lastMiningClaim: newLastMiningClaim,
+            history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: newLastMiningClaim }]
         }, true);
-        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward, miningBalance: 0, lastMiningClaim: Date.now() } });
+        res.json({ success: true, reward, user: { ...user, balance: newBalance, totalEarned: newTotalEarned, miningBalance: 0, lastMiningClaim: newLastMiningClaim } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -1018,12 +1053,15 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
                     createdAt: Date.now()
                 });
             }
+            // v3: حساب القيم الجديدة أولاً
+            const newUsdtBalance = (user.usdtBalance || 0) - amount;
+            const newTotalWithdrawn = (user.totalWithdrawn || 0) + amount;
             await updateCacheAndDb(req.tg.id, {
-                usdtBalance: (user.usdtBalance || 0) - amount,
-                totalWithdrawn: (user.totalWithdrawn || 0) + amount,
+                usdtBalance: newUsdtBalance,
+                totalWithdrawn: newTotalWithdrawn,
                 history: [...(user.history || []), { type: 'USDT Withdrawal (Pending)', amount: -amount, date: Date.now() }]
             }, true);
-            return res.json({ success: true, pending: true, user: { ...user, usdtBalance: (user.usdtBalance || 0) - amount } });
+            return res.json({ success: true, pending: true, user: { ...user, usdtBalance: newUsdtBalance, totalWithdrawn: newTotalWithdrawn } });
         }
 
         if (!amount || amount < config.APP_CONFIG.minWithdrawAmount) return res.json({ success: false, error: `Minimum ${config.APP_CONFIG.minWithdrawAmount}` });
@@ -1032,12 +1070,22 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
         const payout = await sendPayout(address, amount);
         if (!payout.success) return res.json({ success: false, error: payout.error });
         const newCount = (user.withdrawCount || 0) + 1;
-        await updateCacheAndDb(req.tg.id, { balance: (user.balance || 0) - amount, lastWithdrawAt: Date.now(), walletAddress: address, withdrawCount: newCount, totalWithdrawn: (user.totalWithdrawn || 0) + amount, history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }] }, true);
+        // v3: حساب القيم الجديدة أولاً
+        const newBalance = (user.balance || 0) - amount;
+        const newTotalWithdrawn = (user.totalWithdrawn || 0) + amount;
+        await updateCacheAndDb(req.tg.id, {
+            balance: newBalance,
+            lastWithdrawAt: Date.now(),
+            walletAddress: address,
+            withdrawCount: newCount,
+            totalWithdrawn: newTotalWithdrawn,
+            history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
+        }, true);
         if (WITHDRAWAL_GROUP_ID) {
             const groupMsg = `🚨 <b>NEW WITHDRAWAL (Mini App)</b> 🚨\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${req.tg.id}</code>\n💵 Amount: <b>${formatAmount(amount)}</b>\n💳 Wallet: <code>${address}</code>\n🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`;
             bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
         }
-        res.json({ success: true, user: { ...user, balance: (user.balance || 0) - amount }, txHash: payout.txHash });
+        res.json({ success: true, user: { ...user, balance: newBalance, totalWithdrawn: newTotalWithdrawn }, txHash: payout.txHash });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -1075,8 +1123,11 @@ app.post('/api/swap', authMw, async (req, res) => {
             if (amt > (user.balance || 0)) return res.json({ success: false, error: 'Insufficient DAR' });
             const price = config.APP_CONFIG.tokenPrice || 0.217;
             const usdt = amt * price;
-            await updateCacheAndDb(req.tg.id, { balance: (user.balance || 0) - amt, usdtBalance: (user.usdtBalance || 0) + usdt }, true);
-            res.json({ success: true, user: { ...user, balance: (user.balance || 0) - amt, usdtBalance: (user.usdtBalance || 0) + usdt } });
+            // v3: حساب القيم الجديدة أولاً
+            const newBalance = (user.balance || 0) - amt;
+            const newUsdtBalance = (user.usdtBalance || 0) + usdt;
+            await updateCacheAndDb(req.tg.id, { balance: newBalance, usdtBalance: newUsdtBalance }, true);
+            res.json({ success: true, user: { ...user, balance: newBalance, usdtBalance: newUsdtBalance } });
         } else {
             res.json({ success: false, error: 'Unsupported pair' });
         }
