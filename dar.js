@@ -689,7 +689,7 @@ function confettiFx() {
 }
 
 // ==========================================
-// TICKETS
+// TICKETS (v3 — send requestId + real error)
 // ==========================================
 function renderTickets() {
   const el = $('ticketsCount');
@@ -703,7 +703,10 @@ async function buyTickets(pkg) {
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
     const confirm = await apiRequest('/tickets/confirm', { method: 'POST', body: { requestId: res.requestId, boc } });
-    if (!confirm.success) return showToast(confirm.error || 'Confirm failed');
+    if (!confirm.success) {
+      console.error('Tickets confirm failed:', confirm.error);
+      return showToast(confirm.error || 'Confirm failed', 5000);
+    }
     currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
     showToast(`+${pkg.tickets} tickets!`);
     vibrate('success');
@@ -850,25 +853,18 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// LEVELS (v2 — GRID instead of horizontal scroll)
+// LEVELS
 // ==========================================
 function renderLevelsScroll() {
   const container = $('levelsScroll');
   if (!container) return;
-  // v2: switch to GRID layout — show ALL levels (0 → 25)
-  container.classList.remove('levels-scroll');
-  container.classList.add('levels-grid');
-  container.innerHTML = LEVELS.map((p, i) => {
-    const isCurrent = i === activeLevel;
-    const isLocked = i > activeLevel + 1;
-    return `
-      <div class="level-chip ${isCurrent ? 'current' : ''} ${isLocked ? 'locked' : ''}" data-level="${p.level}">
-        <div class="lv-name">Lv ${p.level}</div>
-        <div class="lv-rate">${p.rate} DAR/hr</div>
-        <div class="lv-price">${p.price > 0 ? p.price + ' TON' : 'FREE'}</div>
-      </div>
-    `;
-  }).join('');
+  container.innerHTML = LEVELS.slice(0, 10).map((p, i) => `
+    <div class="level-chip ${i === activeLevel ? 'current' : ''}" data-level="${p.level}">
+      <div class="lv-name">Level ${p.level}</div>
+      <div class="lv-rate">${p.rate} DAR/hr</div>
+      <div class="lv-price">${p.price > 0 ? p.price + ' TON' : 'FREE'}</div>
+    </div>
+  `).join('');
   container.querySelectorAll('[data-level]').forEach(el => {
     el.onclick = () => {
       const lvl = LEVELS.find(l => l.level === parseInt(el.dataset.level, 10));
@@ -901,14 +897,25 @@ function renderMiningPlans() {
   });
 }
 
+// ==========================================
+// v3: upgradePlan — sends requestId + real error from server
+// ==========================================
 async function upgradePlan(plan) {
   if (!isWalletReady()) return showToast('Connect TON wallet first');
   const res = await apiRequest('/mining/upgrade-intent', { method: 'POST', body: { level: plan.level } });
   if (!res.success) return showToast(res.error || 'Intent failed');
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
-    const confirm = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level, requestId: res.requestId, boc } });
-    if (!confirm.success) return showToast(confirm.error || 'Upgrade failed');
+    // v3: send requestId so server verifies the payment
+    const confirm = await apiRequest('/mining/upgrade', {
+      method: 'POST',
+      body: { level: plan.level, requestId: res.requestId, boc }
+    });
+    if (!confirm.success) {
+      // v3: show the REAL error from server
+      console.error('Upgrade failed:', confirm.error);
+      return showToast(confirm.error || 'Upgrade failed', 5000);
+    }
     currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
     activeLevel = plan.level;
     showToast(`Upgraded to Level ${plan.level}!`);
