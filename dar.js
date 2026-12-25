@@ -25,7 +25,7 @@ const LEVELS = [
   { level: 7,  rate: 22,  price: 0.8 },
   { level: 8,  rate: 44,  price: 0.9 },
   { level: 9,  rate: 48,  price: 1.0 },
-  { level: 10, rate: 52,  price: 1.1 },
+  { level: 10, rate: 52,  price: 10 },
   { level: 11, rate: 56,  price: 1.2 },
   { level: 12, rate: 112, price: 1.3 },
   { level: 13, rate: 120, price: 1.4 },
