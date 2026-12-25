@@ -108,20 +108,12 @@
 
     <!-- LEVELS HORIZONTAL -->
     <div class="levels-scroll" id="levelsScroll"></div>
-
-    <div class="quick-actions">
-      <button class="qa-btn" onclick="switchPage('earn')"><span>🎡</span><small>Lucky</small></button>
-      <button class="qa-btn" onclick="switchPage('wallet')"><span>💳</span><small>Wallet</small></button>
-      <button class="qa-btn" onclick="switchPage('referral')"><span>🔗</span><small>Referral</small></button>
-      <button class="qa-btn" onclick="switchPage('mining')"><span>⛏️</span><small>Levels</small></button>
-    </div>
   </section>
 
-  <!-- EARN (Wheel first, then Ads, then Tasks) -->
+  <!-- EARN -->
   <section id="pageEarn" class="page">
     <h2 class="page-title">Earn</h2>
 
-    <!-- LUCKY WHEEL -->
     <div class="card wheel-card">
       <div class="card-title">🎡 Lucky Wheel</div>
       <div class="card-sub">Spin to win DAR or USDT</div>
@@ -145,7 +137,6 @@
       <canvas id="confettiFx" class="confetti-canvas"></canvas>
     </div>
 
-    <!-- ADS -->
     <div class="card">
       <div class="card-title">📺 Watch Ads</div>
       <div class="card-sub">Watch ads and earn DAR</div>
@@ -159,7 +150,6 @@
       <div id="adsCooldown" class="cooldown hidden">Cooldown: <span id="adsTimer">00:00:00</span></div>
     </div>
 
-    <!-- TASKS -->
     <div class="card">
       <div class="card-title">📋 Tasks</div>
       <div class="card-sub">Complete tasks and earn DAR</div>
@@ -183,11 +173,16 @@
       </div>
     </div>
 
+    <!-- DEX SWAP -->
     <div class="card" id="swapCard">
       <div class="card-title">🔄 DEX Swap</div>
-      <div class="card-sub">Convert DAR ↔ USDT (Level 10+)</div>
+      <div class="card-sub">Convert DAR → USDT (Level 10+)</div>
       <div class="swap-form">
-        <div class="form-group"><label>Amount (DAR)</label><input type="number" id="swapAmount" placeholder="0.00" min="0" step="0.01"></div>
+        <div class="form-group"><label>DAR Amount</label><input type="number" id="swapAmount" placeholder="0.00" min="0" step="0.01"></div>
+        <div class="swap-row">
+          <span>You receive:</span>
+          <b id="swapPreview">0.00 USDT</b>
+        </div>
         <div class="swap-icons">
           <img src="https://s2.coinmarketcap.com/static/img/coins/64x64/825.png" alt="DAR" class="swap-icon">
           <span>→</span>
@@ -198,12 +193,21 @@
       </div>
     </div>
 
+    <!-- WITHDRAW -->
     <div class="card">
       <div class="card-title">💸 Withdraw</div>
       <div class="withdraw-form">
+        <div class="form-group">
+          <label>Currency</label>
+          <select id="withdrawCurrency" class="select">
+            <option value="DAR">DAR</option>
+            <option value="USDT">USDT</option>
+          </select>
+        </div>
         <div class="form-group"><label>Amount</label><input type="number" id="withdrawAmount" placeholder="Enter amount" min="0" step="0.01"></div>
         <div class="form-group"><label>Wallet Address (BEP-20)</label><input type="text" id="withdrawAddress" placeholder="0x..."></div>
         <button id="withdrawBtn" class="btn-primary">WITHDRAW</button>
+        <div id="withdrawLock" class="swap-lock hidden">🔒 Reach Level 10 to withdraw USDT</div>
       </div>
     </div>
 
@@ -219,6 +223,7 @@
 
     <div class="card">
       <div class="card-title">🔗 Your Referral Link</div>
+      <div class="card-sub">Earn <b>25 DAR (~$5.42)</b> + 1 🎟️ ticket per verified user!</div>
       <div class="referral-link-box">
         <input type="text" id="referralLinkInput" readonly>
         <button id="copyReferralBtn" class="btn-icon">📋</button>
