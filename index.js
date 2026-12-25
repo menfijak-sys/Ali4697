@@ -649,7 +649,7 @@ app.post('/api/init', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'Please open the bot first' });
-        res.json({ success: true, user: { ...user }, serverTime: Date.now(), config: { tokenSymbol: config.APP_CONFIG.tokenSymbol, tokenPrice: config.APP_CONFIG.tokenPrice, minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount } });
+        res.json({ success: true, user: { ...user }, serverTime: Date.now(), config: { tokenSymbol: config.APP_CONFIG.tokenSymbol, tokenPrice: config.APP_CONFIG.tokenPrice, minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount, referralBonus: config.APP_CONFIG.referralBonus } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
@@ -803,9 +803,17 @@ app.post('/api/mining/claim', authMw, async (req, res) => {
 
 app.post('/api/withdraw/intent', authMw, async (req, res) => {
     try {
-        const { amount, address } = req.body || {};
+        const { amount, address, currency = 'DAR' } = req.body || {};
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
+        const cur = String(currency).toUpperCase();
+        if (cur === 'USDT') {
+            if ((user.level || 0) < 10) return res.json({ success: false, error: 'Reach Level 10 to withdraw USDT' });
+            if (!amount || amount < 10) return res.json({ success: false, error: 'Minimum USDT is 10' });
+            if (amount > (user.usdtBalance || 0)) return res.json({ success: false, error: 'Insufficient USDT' });
+            await updateCacheAndDb(req.tg.id, { usdtBalance: (user.usdtBalance || 0) - amount, totalWithdrawn: (user.totalWithdrawn || 0) + amount, history: [...(user.history || []), { type: 'USDT Withdrawal', amount: -amount, date: Date.now() }] }, true);
+            return res.json({ success: true, user: { ...user, usdtBalance: (user.usdtBalance || 0) - amount } });
+        }
         if (!amount || amount < config.APP_CONFIG.minWithdrawAmount) return res.json({ success: false, error: `Minimum ${config.APP_CONFIG.minWithdrawAmount}` });
         if (amount > (user.balance || 0)) return res.json({ success: false, error: 'Insufficient balance' });
         if (!/^0x[a-fA-F0-9]{40}$/.test(address || '')) return res.json({ success: false, error: 'Invalid address' });
@@ -825,14 +833,21 @@ app.get('/api/withdrawals', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
-        const items = (user.history || []).filter(h => h.type === 'Withdrawal').slice(-20).map(h => ({ amount: Math.abs(h.amount), status: h.txHash ? 'confirmed' : 'pending', createdAt: h.date }));
+        const items = (user.history || []).filter(h => h.type.includes('Withdrawal')).slice(-20).map(h => ({ amount: Math.abs(h.amount), status: h.txHash ? 'confirmed' : 'pending', createdAt: h.date }));
         res.json({ success: true, items });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
 app.get('/api/referrals', authMw, async (req, res) => {
-    try { res.json({ success: true, items: [] }); }
-    catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
+    try {
+        if (!db) return res.json({ success: true, items: [] });
+        const snap = await db.collection(USERS_COLLECTION).doc(req.tg.id).collection('referrals').get();
+        const items = snap.docs.map(d => {
+            const v = d.data() || {};
+            return { username: v.username || 'user', active: !!v.active };
+        });
+        res.json({ success: true, items });
+    } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
 app.post('/api/swap', authMw, async (req, res) => {
