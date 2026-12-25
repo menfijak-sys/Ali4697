@@ -49,6 +49,7 @@ const LEVELS = [
 const CONFIG = {
   tokenSymbol: 'DAR',
   tokenPrice: 0.217,
+  referralBonus: 25,
   ADS_BATCH: 10,
   ADS_REWARD: 20,
   ADS_COOLDOWN: 6 * 60 * 60 * 1000,
@@ -70,6 +71,7 @@ const CONFIG = {
     { tickets: 20, price: 7.5 },
     { tickets: 40, price: 15  },
   ],
+  MIN_WITHDRAW: 250,
 };
 
 // ==========================================
@@ -157,7 +159,6 @@ function initTonConnect() {
   try {
     window.tonConnectUI = new window.TON_CONNECT_UI.TonConnectUI({
       manifestUrl: location.origin + '/tonconnect-manifest.json',
-      buttonRootId: null,
       language: 'en'
     });
 
@@ -250,7 +251,7 @@ async function boot() {
   const res = await apiRequest('/init', { method: 'POST' });
   if (!res.success) showToast(res.error || 'Connection failed');
   serverOffset = (res.serverTime || Date.now()) - Date.now();
-  currentUser = res.user || { balance: 0, level: 0, firstName: 'User' };
+  currentUser = res.user || { balance: 0, level: 0, firstName: 'User', tickets: 0, lastMiningClaim: 0 };
   userId = currentUser.userId || userId;
   miningBalance = currentUser.miningBalance || currentUser.balance || 0;
   activeLevel = currentUser.level || 0;
@@ -309,7 +310,7 @@ function initSplash() {
 }
 
 // ==========================================
-// MINING (no Start button, Fire Belt)
+// MINING
 // ==========================================
 const rotors = [];
 let rotorSpeed = 18;
@@ -343,23 +344,23 @@ function dropCoin(rotor) {
 function renderMiningStatus() {
   const lvl = LEVELS[activeLevel] || LEVELS[0];
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
-  set('currentPlan', lvl.level);
-  set('currentRate', `${lvl.rate} ${CONFIG.tokenSymbol}/hr`);
-  set('totalMined', `${(currentUser?.balance || 0).toFixed(2)} ${CONFIG.tokenSymbol}`);
-  set('levelNum', lvl.level);
-  set('levelRate', `${lvl.rate} DAR/hr`);
-  const next = LEVELS[lvl.level + 1];
-  set('nextPrice', next ? `${next.price} TON` : 'MAX');
+
+  // Turbines Idle / Active
+  const state = $('state');
+  if (state) state.textContent = 'Turbines Active';
+
+  // Rate
+  const rate = $('rate');
+  if (rate) rate.textContent = `+${lvl.rate.toFixed(2)} /hr`;
 
   // Fire Belt
   const belt = $('fireBelt');
   if (belt) {
-    const lvlRate = lvl.rate;
     const lastClaim = currentUser?.lastMiningClaim || 0;
     const elapsed = Math.max(0, now() - lastClaim);
     const cooldown = 60 * 60 * 1000; // 1 hour
     if (elapsed >= cooldown) {
-      belt.textContent = `🔥 Ready to Claim! (${lvlRate} DAR)`;
+      belt.textContent = `🔥 Ready to Claim! (${lvl.rate} DAR)`;
       belt.className = 'fire-belt ready';
       belt.onclick = claimMining;
     } else {
@@ -369,6 +370,14 @@ function renderMiningStatus() {
       belt.onclick = null;
     }
   }
+
+  set('currentPlan', lvl.level);
+  set('currentRate', `${lvl.rate} ${CONFIG.tokenSymbol}/hr`);
+  set('totalMined', `${(currentUser?.balance || 0).toFixed(2)} ${CONFIG.tokenSymbol}`);
+  set('levelNum', lvl.level);
+  set('levelRate', `${lvl.rate} DAR/hr`);
+  const next = LEVELS[lvl.level + 1];
+  set('nextPrice', next ? `${next.price} TON` : 'MAX');
 }
 
 let lastFrame = performance.now();
@@ -515,7 +524,7 @@ async function taskAction(taskId, action) {
 }
 
 // ==========================================
-// LUCKY WHEEL (dual + tickets)
+// LUCKY WHEEL
 // ==========================================
 function buildWheel(el, items, r, colors, draw) {
   const step = 360 / items.length;
@@ -659,18 +668,23 @@ function renderWallet() {
   if (usdtLock) usdtLock.style.display = lvl >= 10 ? 'none' : 'block';
   const swapLock = $('swapLock');
   if (swapLock) swapLock.style.display = lvl >= 10 ? 'none' : 'block';
+  const withdrawLock = $('withdrawLock');
+  const curSel = $('withdrawCurrency');
+  if (withdrawLock && curSel) withdrawLock.classList.toggle('hidden', !(curSel.value === 'USDT' && lvl < 10));
 }
 
 async function submitWithdraw() {
   const amount = parseFloat($('withdrawAmount')?.value || '0');
   const address = ($('withdrawAddress')?.value || '').trim();
+  const currency = ($('withdrawCurrency')?.value || 'DAR').toUpperCase();
   if (!amount || amount <= 0) return showToast('Enter amount');
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) return showToast('Invalid address');
+  if (currency === 'USDT' && (currentUser?.level || 0) < 10) return showToast('Reach Level 10 to withdraw USDT');
   const adOk = await showAd();
   if (!adOk) return showToast('Ad not available');
   const btn = $('withdrawBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Processing...'; }
-  const res = await apiRequest('/withdraw/intent', { method: 'POST', body: { amount, address } });
+  const res = await apiRequest('/withdraw/intent', { method: 'POST', body: { amount, address, currency } });
   if (res.success) {
     showToast('Withdrawal submitted!');
     vibrate('success');
@@ -701,6 +715,12 @@ async function loadWithdrawHistory() {
 // ==========================================
 // DEX SWAP
 // ==========================================
+function updateSwapPreview() {
+  const amt = parseFloat($('swapAmount')?.value || '0');
+  const preview = $('swapPreview');
+  if (preview) preview.textContent = `${(amt * CONFIG.tokenPrice).toFixed(2)} USDT`;
+}
+
 async function swap() {
   const amount = parseFloat($('swapAmount')?.value || '0');
   if (!amount || amount <= 0) return showToast('Enter amount');
@@ -714,7 +734,7 @@ async function swap() {
 }
 
 // ==========================================
-// REFERRAL + DAILY CHALLENGES
+// REFERRAL
 // ==========================================
 function renderReferral() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
@@ -724,7 +744,6 @@ function renderReferral() {
   const linkInput = $('referralLinkInput');
   if (linkInput && userId) linkInput.value = `https://t.me/DarNetworkAirdropbot?start=${userId}`;
 
-  // Daily challenges
   const list = $('challengeList');
   if (list) {
     const dailyCount = currentUser?.dailyReferrals || 0;
@@ -761,7 +780,7 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// LEVELS HORIZONTAL (Home)
+// LEVELS
 // ==========================================
 function renderLevelsScroll() {
   const container = $('levelsScroll');
@@ -781,9 +800,6 @@ function renderLevelsScroll() {
   });
 }
 
-// ==========================================
-// MINING PLANS PAGE (LEVELS)
-// ==========================================
 function renderMiningPlans() {
   const container = $('miningPlans');
   if (!container) return;
@@ -866,6 +882,7 @@ function renderAll() {
   set('settingsUserId', userId || '—');
   set('settingsStatus', currentUser?.isVerified ? 'Verified ✅' : 'Not Verified');
   set('settingsWithdrawn', `${(currentUser?.totalWithdrawn || 0).toFixed(2)} DAR`);
+  updateSwapPreview();
 }
 
 // ==========================================
@@ -883,6 +900,10 @@ function bindEvents() {
   on('swapBtn', swap);
   on('buyTicketsBtn', () => $('buyTicketsModal')?.classList.remove('hidden'));
   on('closeBuyModal', () => $('buyTicketsModal')?.classList.add('hidden'));
+  const swapInp = $('swapAmount');
+  if (swapInp) swapInp.addEventListener('input', updateSwapPreview);
+  const curSel = $('withdrawCurrency');
+  if (curSel) curSel.addEventListener('change', () => renderWallet());
   document.addEventListener('click', e => {
     const tb = e.target.closest('.task-btn[data-act]');
     if (tb) {
