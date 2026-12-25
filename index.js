@@ -68,7 +68,6 @@ const spamProtection = new Map();
 const lastBotMessage = new Map();
 const verifyingUsers = new Set();
 const pendingLargeWithdrawals = new Map();
-// v2: pendingTonPayments removed from memory — now in Firestore 'ton_intents'
 
 const USERS_COLLECTION = 'users';
 const STATS_COLLECTION = 'stats';
@@ -175,7 +174,7 @@ async function sendPayout(toAddress, amountDAR) {
 }
 
 // ==========================================
-// 3. TON PAYMENT VERIFICATION (v2 — Firestore intents + out_msgs)
+// 3. TON PAYMENT VERIFICATION (v3 — search all msgs)
 // ==========================================
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -187,7 +186,6 @@ async function tonGet(p) {
     return { status: r.status, json: await r.json().catch(() => null) };
 }
 
-// v2: create intent in Firestore
 async function createTonIntent(userId, type, payload) {
     const requestId = `${type}_${Date.now()}_${userId}_${crypto.randomBytes(4).toString('hex')}`;
     const intent = {
@@ -233,7 +231,7 @@ async function cleanupExpiredIntents() {
     } catch {}
 }
 
-// v2: verifyTonPayment — out_msgs + polling 60s + gas margin
+// v3: verifyTonPayment — search ALL out_msgs + in_msg
 async function verifyTonPayment(intent, boc) {
     if (!boc) throw new Error('No signature');
 
@@ -266,29 +264,34 @@ async function verifyTonPayment(intent, boc) {
     // 3) Time check (allow small clock skew)
     if ((tx.utime || 0) * 1000 < intent.createdAt - 60000) throw new Error('Transaction older than request');
 
-    // 4) Extract outgoing message (user → OWNER_WALLET)
-    // In TON, a wallet transfer from user to owner appears in out_msgs[0]
-    const out = tx.out_msgs?.[0];
-    const inMsg = tx.in_msg;
-    const msg = out || inMsg;
-    if (!msg) throw new Error('No payment message');
+    // 4) Search ALL messages (out_msgs + in_msg)
+    const candidates = [];
+    if (Array.isArray(tx.out_msgs)) candidates.push(...tx.out_msgs);
+    if (tx.in_msg) candidates.push(tx.in_msg);
 
-    const valueTon = Number(msg.value || 0) / 1e9;
-    const dest = (msg.destination?.address || msg.destination || '').toString();
     const expected = Number(intent.amountTon) || 0;
+    const TOLERANCE = 0.01;
+    const ownerLower = (OWNER_WALLET || '').toLowerCase();
+    const ownerRaw = ownerLower.includes(':') ? ownerLower.split(':')[1] : ownerLower;
 
-    // v2: amount margin + gas (0.005 TON tolerance)
-    if (valueTon + 0.005 < expected) {
-        throw new Error(`Amount mismatch: paid ${valueTon.toFixed(4)}, expected ${expected}`);
+    let matched = false;
+
+    for (const msg of candidates) {
+        if (!msg) continue;
+        const valueTon = Number(msg.value || 0) / 1e9;
+        const destObj = msg.destination;
+        const dest = (destObj?.address || destObj || '').toString().toLowerCase();
+        const destRaw = dest.includes(':') ? dest.split(':')[1] : dest;
+
+        if (valueTon + TOLERANCE < expected) continue;
+        if (ownerLower && !dest.includes(ownerRaw) && !destRaw.includes(ownerLower)) continue;
+
+        matched = true;
+        break;
     }
 
-    // v2: destination check (only if OWNER_WALLET set)
-    if (dest && OWNER_WALLET && !dest.toLowerCase().includes(OWNER_WALLET.toLowerCase().replace(/^0x/, ''))) {
-        // TON addresses may be in different formats — allow if OWNER_WALLET not matchable
-        // Only reject if clearly different
-        if (dest.toLowerCase() !== OWNER_WALLET.toLowerCase()) {
-            // Skip strict check to avoid false negatives due to address format differences
-        }
+    if (!matched) {
+        throw new Error(`Payment not found. Expected ${expected} TON.`);
     }
 
     return hash;
@@ -393,7 +396,6 @@ bot.start(async (ctx) => {
             lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false,
             level: 0, miningBalance: 0, usdtBalance: 0, tickets: 0,
             totalWithdrawn: 0,
-            // v2: start cooldown NOW (not 0) so mining button works correctly
             lastMiningClaim: Date.now(),
             dailyReferrals: 0, dailyChallengeStart: Date.now()
         };
@@ -501,7 +503,7 @@ bot.command('app', async (ctx) => {
 });
 
 // ==========================================
-// 5.1 ADMIN TASK COMMANDS (v2 — dynamic tasks)
+// 5.1 ADMIN TASK COMMANDS
 // ==========================================
 bot.command('tasks', async (ctx) => {
     if (ctx.from.id.toString() !== ADMIN_ID) return;
@@ -627,7 +629,6 @@ bot.on('text', async (ctx) => {
         }
     }
 
-    // v2: Add task flow (multi-step)
     if (adminSession?.addTask) {
         const at = adminSession.addTask;
         const step = at.step;
@@ -849,7 +850,6 @@ function verifyInitData(raw) {
     } catch { return null; }
 }
 
-// v2: SECURITY — no ?userId= fallback (was a spoofing vulnerability)
 async function authMw(req, res, next) {
     const hdr = req.headers.authorization || '';
     const tg = hdr.startsWith('tma ') ? verifyInitData(hdr.slice(4)) : null;
@@ -903,7 +903,6 @@ app.post('/api/ads/claim', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: tasks from Firestore
 app.post('/api/tasks/verify', authMw, async (req, res) => {
     try {
         const { taskId } = req.body || {};
@@ -941,7 +940,6 @@ app.post('/api/wheel/spin', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: tickets intent — Firestore
 app.post('/api/tickets/intent', authMw, async (req, res) => {
     try {
         const { tickets } = req.body || {};
@@ -953,7 +951,6 @@ app.post('/api/tickets/intent', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: tickets confirm — Firestore + out_msgs verification
 app.post('/api/tickets/confirm', authMw, async (req, res) => {
     try {
         const { requestId, boc } = req.body || {};
@@ -977,7 +974,6 @@ app.post('/api/tickets/confirm', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: mining upgrade intent — Firestore
 app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
     try {
         const { level } = req.body || {};
@@ -995,7 +991,6 @@ app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: mining upgrade — Firestore + out_msgs verification
 app.post('/api/mining/upgrade', authMw, async (req, res) => {
     try {
         const { level, requestId, boc } = req.body || {};
@@ -1024,16 +1019,11 @@ app.post('/api/mining/upgrade', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: mining/save REMOVED — mining is now computed server-side in /mining/claim
-// (the endpoint used to accept balance from client → vulnerable to cheating)
-
-// v2: mining/claim — server-side mining computation
 app.post('/api/mining/claim', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
 
-        // Compute mining reward server-side (not from client)
         const LEVELS_RATE = [5, 6, 7, 8, 16, 18, 20, 22, 44, 48, 52, 56, 112, 120, 128, 136, 272, 288, 304, 320, 640, 672, 704, 736, 1472, 1504];
         const lvl = parseInt(user.level || 0, 10);
         const rate = LEVELS_RATE[lvl] || LEVELS_RATE[0];
@@ -1057,7 +1047,6 @@ app.post('/api/mining/claim', authMw, async (req, res) => {
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
-// v2: withdraw/intent — USDT is now pending review (not auto-credited without transfer)
 app.post('/api/withdraw/intent', authMw, async (req, res) => {
     try {
         const { amount, address, currency = 'DAR' } = req.body || {};
@@ -1069,8 +1058,6 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
             if ((user.level || 0) < 10) return res.json({ success: false, error: 'Reach Level 10 to withdraw USDT' });
             if (!amount || amount < 10) return res.json({ success: false, error: 'Minimum USDT is 10' });
             if (amount > (user.usdtBalance || 0)) return res.json({ success: false, error: 'Insufficient USDT' });
-            // v2: USDT withdraw is now a PENDING REQUEST — admin must process manually
-            // (deduction happens only after admin confirmation, or you can deduct now & refund on reject)
             if (db) {
                 await db.collection(PENDING_WITHDRAWALS_COLLECTION).add({
                     userId: String(req.tg.id),
@@ -1082,7 +1069,6 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
                     createdAt: Date.now()
                 });
             }
-            // Deduct immediately (will be refunded if rejected)
             await updateCacheAndDb(req.tg.id, {
                 usdtBalance: (user.usdtBalance || 0) - amount,
                 totalWithdrawn: (user.totalWithdrawn || 0) + amount,
