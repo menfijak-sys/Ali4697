@@ -278,6 +278,9 @@ async function boot() {
   miningBalance = currentUser.balance || 0;
   activeLevel = currentUser.level || 0;
 
+  // v2: load tasks from Firestore (returned by /api/init)
+  if (Array.isArray(res.tasks)) tasks = res.tasks;
+
   renderAll();
   const appEl = document.getElementById('app');
   if (appEl) appEl.classList.remove('hidden');
@@ -847,18 +850,25 @@ async function loadReferralList() {
 }
 
 // ==========================================
-// LEVELS
+// LEVELS (v2 — GRID instead of horizontal scroll)
 // ==========================================
 function renderLevelsScroll() {
   const container = $('levelsScroll');
   if (!container) return;
-  container.innerHTML = LEVELS.slice(0, 10).map((p, i) => `
-    <div class="level-chip ${i === activeLevel ? 'current' : ''}" data-level="${p.level}">
-      <div class="lv-name">Level ${p.level}</div>
-      <div class="lv-rate">${p.rate} DAR/hr</div>
-      <div class="lv-price">${p.price > 0 ? p.price + ' TON' : 'FREE'}</div>
-    </div>
-  `).join('');
+  // v2: switch to GRID layout — show ALL levels (0 → 25)
+  container.classList.remove('levels-scroll');
+  container.classList.add('levels-grid');
+  container.innerHTML = LEVELS.map((p, i) => {
+    const isCurrent = i === activeLevel;
+    const isLocked = i > activeLevel + 1;
+    return `
+      <div class="level-chip ${isCurrent ? 'current' : ''} ${isLocked ? 'locked' : ''}" data-level="${p.level}">
+        <div class="lv-name">Lv ${p.level}</div>
+        <div class="lv-rate">${p.rate} DAR/hr</div>
+        <div class="lv-price">${p.price > 0 ? p.price + ' TON' : 'FREE'}</div>
+      </div>
+    `;
+  }).join('');
   container.querySelectorAll('[data-level]').forEach(el => {
     el.onclick = () => {
       const lvl = LEVELS.find(l => l.level === parseInt(el.dataset.level, 10));
@@ -897,7 +907,7 @@ async function upgradePlan(plan) {
   if (!res.success) return showToast(res.error || 'Intent failed');
   try {
     const boc = await sendTonTransaction(res.address, res.amountTon);
-    const confirm = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level, boc } });
+    const confirm = await apiRequest('/mining/upgrade', { method: 'POST', body: { level: plan.level, requestId: res.requestId, boc } });
     if (!confirm.success) return showToast(confirm.error || 'Upgrade failed');
     currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
     activeLevel = plan.level;
