@@ -103,13 +103,13 @@
             <div class="wm-rate" id="rate">+0.00 /hr</div>
           </div>
         </div>
-        <!-- Mining progress bar (new) -->
+        <!-- Mining progress bar -->
         <div id="miningProgressBar" class="mining-progress-bar"><i></i></div>
         <div id="fireBelt" class="fire-belt idle">Ready in 00:00:00</div>
       </div>
     </div>
 
-    <!-- LEVELS HORIZONTAL -->
+    <!-- LEVELS HORIZONTAL (all levels 0 → 25) -->
     <div class="levels-scroll" id="levelsScroll"></div>
   </section>
 
@@ -171,7 +171,6 @@
         <div class="balance-item" id="usdtBox">
           <div class="balance-label">USDT (TON)</div>
           <div class="balance-value" id="walletUsdt">0.00</div>
-          <!-- v2: usdtLock removed — USDT is open -->
         </div>
       </div>
     </div>
@@ -192,7 +191,6 @@
           <img src="https://s2.coinmarketcap.com/static/img/coins/64x64/11374.png" alt="USDT" class="swap-icon">
         </div>
         <button id="swapBtn" class="btn-primary">SWAP</button>
-        <!-- v2: swapLock removed — warning appears on click only (Toast) -->
       </div>
     </div>
 
@@ -210,7 +208,6 @@
         <div class="form-group"><label>Amount</label><input type="number" id="withdrawAmount" placeholder="Enter amount" min="0" step="0.01"></div>
         <div class="form-group"><label>Wallet Address (BEP-20)</label><input type="text" id="withdrawAddress" placeholder="0x..."></div>
         <button id="withdrawBtn" class="btn-primary">WITHDRAW</button>
-        <!-- v2: withdrawLock kept hidden — warning appears on click (Toast) -->
         <div id="withdrawLock" class="swap-lock hidden">🔒 Reach Level 10 to withdraw USDT</div>
       </div>
     </div>
@@ -254,20 +251,6 @@
     </div>
   </section>
 
-  <!-- MINING (LEVELS PAGE) -->
-  <section id="pageMining" class="page">
-    <h2 class="page-title">Levels</h2>
-    <div class="mining-plans" id="miningPlans"></div>
-    <div class="card">
-      <div class="card-title">📊 Your Mining Status</div>
-      <div class="mining-status">
-        <div class="status-row"><span>Current Level:</span><b id="currentPlan">0</b></div>
-        <div class="status-row"><span>Rate:</span><b id="currentRate">5 DAR/hr</b></div>
-        <div class="status-row"><span>Total Mined:</span><b id="totalMined">0 DAR</b></div>
-      </div>
-    </div>
-  </section>
-
   <!-- SETTINGS -->
   <section id="pageSettings" class="page">
     <h2 class="page-title">Settings</h2>
@@ -279,7 +262,7 @@
     </div>
   </section>
 
-  <!-- BOTTOM NAV -->
+  <!-- BOTTOM NAV (بدون زر Levels) -->
   <nav class="bottom-nav">
     <button class="nav-item active" data-page="home">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
@@ -288,10 +271,6 @@
     <button class="nav-item" data-page="earn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
       <small>Earn</small>
-    </button>
-    <button class="nav-item" data-page="mining">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-      <small>Levels</small>
     </button>
     <button class="nav-item" data-page="wallet">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>
