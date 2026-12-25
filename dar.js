@@ -55,7 +55,12 @@ const CONFIG = {
   ADS_MIN_GAP: 18,
   DAILY_CHALLENGE_GOAL: 5,
   DAILY_CHALLENGE_REWARD: 50,
-  WHEEL_SEGMENTS: [10, 25, 50, 100, 5, 75, 20, 200],
+  WHEEL_PRIZES: [
+    [1, 'DAR'], [1, 'USDT'], [10, 'DAR'], [5, 'USDT'],
+    [50, 'DAR'], [25, 'USDT'], [100, 'DAR'], [50, 'USDT'],
+    [500, 'DAR'], [100, 'USDT'], [1000, 'DAR'], [500, 'USDT']
+  ],
+  WHEEL_MULTS: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 };
 
 // ==========================================
@@ -71,6 +76,7 @@ let adWatchedLocal = 0;
 let lastAdTime = 0;
 let isSpinning = false;
 let lastSaveTime = 0;
+let bigAngle = 0, smallAngle = 0;
 
 const now = () => Date.now() + serverOffset;
 const $ = (id) => document.getElementById(id);
@@ -437,30 +443,110 @@ async function taskAction(taskId, action) {
 }
 
 // ==========================================
-// WHEEL
+// LUCKY WHEEL (dual)
 // ==========================================
+function buildWheel(el, items, r, colors, draw) {
+  const step = 360 / items.length;
+  const h = step * Math.PI / 360;
+  const x = (r * Math.sin(h)).toFixed(2);
+  const y = (-r * Math.cos(h)).toFixed(2);
+  el.innerHTML = items.map((it, i) => `<g transform="rotate(${i * step})">
+    <path d="M0 0 L${-x} ${y} A${r} ${r} 0 0 1 ${x} ${y}Z" fill="${colors[i % colors.length]}" stroke="#ffd24a" stroke-width="1"/>${draw(it)}</g>`).join('');
+}
+
+const mod360 = a => ((a % 360) + 360) % 360;
+
+function initWheel() {
+  const big = document.getElementById('bigWheel');
+  const small = document.getElementById('smallWheel');
+  const bulbs = document.getElementById('bulbs');
+  if (!big || !small || !bulbs) return;
+
+  buildWheel(big, CONFIG.WHEEL_PRIZES, 164, ['#e65100', '#3a1203', '#ff8a00', '#5a1d02'],
+    ([v, cur]) => `<text y="-137" font-size="17" fill="#fff4dc">${v}</text><text y="-118" font-size="10" fill="${cur === 'USDT' ? '#7dffc4' : '#ffe27a'}">${cur}</text>`);
+
+  buildWheel(small, CONFIG.WHEEL_MULTS, 84, ['#ffc21a', '#a63c00'],
+    m => `<text y="-60" font-size="15" fill="#fff" stroke="#3a1203" stroke-width="3" paint-order="stroke">×${m}</text>`);
+
+  bulbs.innerHTML = Array.from({ length: 24 }, (_, i) => {
+    const a = i * Math.PI / 12;
+    return `<circle class="bulb" cx="${170 * Math.cos(a)}" cy="${170 * Math.sin(a)}" r="3.5" fill="#fff6d0"/>`;
+  }).join('');
+}
+
+function pickSpin() {
+  const roll = Math.random();
+  const rand = list => list[Math.floor(Math.random() * list.length)];
+  const prizes = roll < 0.90 ? [0, 2, 4, 6, 8, 10]
+               : roll < 0.95 ? [1, 3, 5]
+               :               [7, 9, 11];
+  const mults = roll < 0.95 ? [0, 1, 2] : [3, 4, 5, 6, 7, 8, 9];
+  return [rand(prizes), rand(mults)];
+}
+
 async function spinWheel() {
   if (isSpinning) return;
   isSpinning = true;
-  const wheel = $('wheel');
-  const segmentCount = CONFIG.WHEEL_SEGMENTS.length;
-  const targetIndex = Math.floor(Math.random() * segmentCount);
-  const rotation = 360 * 5 + (360 / segmentCount) * targetIndex;
-  if (wheel) wheel.style.transform = `rotate(${rotation}deg)`;
-  vibrate('medium');
-  await sleep(3200);
-  const reward = CONFIG.WHEEL_SEGMENTS[targetIndex];
-  const res = await apiRequest('/wheel/spin', { method: 'POST', body: { reward } });
+  const btn = document.getElementById('spinWheelBtn');
+  const result = document.getElementById('wheelResult');
+  const big = document.getElementById('bigWheel');
+  const small = document.getElementById('smallWheel');
+  if (btn) btn.disabled = true;
+  if (result) result.textContent = 'Good luck…';
+
+  const [p, m] = pickSpin();
+  bigAngle += 2160 + mod360(-p * 30 - bigAngle);
+  smallAngle -= 1800 + mod360(smallAngle + m * 36);
+  if (big) big.style.transform = `rotate(${bigAngle}deg)`;
+  if (small) small.style.transform = `rotate(${smallAngle}deg)`;
+
+  await sleep(5600);
+
+  const [v, cur] = CONFIG.WHEEL_PRIZES[p];
+  const mult = CONFIG.WHEEL_MULTS[m];
+  const total = v * mult;
+
+  const apiBody = cur === 'DAR'
+    ? { reward: total, type: 'DAR' }
+    : { reward: total, type: 'USDT' };
+
+  const res = await apiRequest('/wheel/spin', { method: 'POST', body: apiBody });
   if (res.success) {
     currentUser = res.user;
-    miningBalance = currentUser.balance;
-    showToast(`🎉 You won ${reward} ${CONFIG.tokenSymbol}!`);
+    miningBalance = currentUser.balance || 0;
+    if (result) result.textContent = `🎉 ${v} × ${mult} = ${total.toLocaleString('en')} ${cur}`;
     vibrate('success');
+    confettiFx();
+    renderAll();
   } else {
+    if (result) result.textContent = res.error || 'Spin failed';
     showToast(res.error || 'Spin failed');
   }
   isSpinning = false;
-  renderAll();
+  if (btn) btn.disabled = false;
+}
+
+function confettiFx() {
+  const canvas = document.getElementById('confettiFx');
+  if (!canvas) return;
+  const c = canvas.getContext('2d');
+  const W = canvas.width = innerWidth;
+  const H = canvas.height = innerHeight;
+  const bits = Array.from({ length: 160 }, () => ({
+    x: W / 2, y: H * .4, vx: (Math.random() - .5) * 14, vy: -Math.random() * 13 - 2,
+    col: ['#ffd24a', '#ff8a00', '#fff6d0', '#e65100'][Math.random() * 4 | 0], a: Math.random() * 6
+  }));
+  let n = 0;
+  (function draw() {
+    c.clearRect(0, 0, W, H);
+    if (++n > 150) return;
+    bits.forEach(b => {
+      b.x += b.vx; b.y += b.vy; b.vy += .3; b.vx *= .98; b.a += .2;
+      c.save(); c.translate(b.x, b.y); c.rotate(b.a); c.fillStyle = b.col;
+      c.fillRect(-4, -2, 8, 4 + 3 * Math.sin(b.a)); c.restore();
+    });
+    requestAnimationFrame(draw);
+  })();
 }
 
 // ==========================================
@@ -684,6 +770,7 @@ async function init() {
   if (!userId) userId = '1';
   initSplash();
   initRotors();
+  initWheel();
   renderPlans();
   bindEvents();
   loadAdsState();
