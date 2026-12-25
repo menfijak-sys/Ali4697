@@ -8,7 +8,25 @@ module.exports = {
         tokenPrice: 0.217,             // سعر تقريبي (اختياري)
         tokenSymbol: 'DAR',
         tokenContract: '0x8fB238058E71f828F505582E65b1D14f8cf52067',
-        explorer: 'https://bscscan.com' // رابط المستكشف لشبكة BSC
+        explorer: 'https://bscscan.com', // رابط المستكشف لشبكة BSC
+
+        // ==========================================
+        // MINING (شبكة BSC — يتحكم به السيرفر)
+        // ==========================================
+        miningReward: 5,               // المكافأة الأساسية لكل claim (DAR)
+        miningCooldown: 60 * 60 * 1000, // فترة الانتظار (ساعة واحدة)
+
+        // ==========================================
+        // TON (شبكة TON — منفصلة تماماً عن BSC)
+        // ==========================================
+        tonNetwork: 'TON',             // توضيح: مدفوعات Boost/Tickets على TON فقط
+
+        // ==========================================
+        // TASKS — تُقرأ من Firestore (ديناميكية)
+        // هذا الحقل للتوافق مع الكود القديم فقط.
+        // النظام الجديد يقرأ من collection 'tasks' في Firestore.
+        // ==========================================
+        tasks: []
     },
 
     REQUIRED_CHANNELS: [
@@ -17,6 +35,12 @@ module.exports = {
         { name: 'Airdrop Master VIP', username: '@Airdrop_MasterVIP' }
     ],
 
+    // ==========================================
+    // TASKS_CONFIG — يُبقى للتوافق مع الكود القديم
+    // (index.js القديم كان يقرأ config.TASKS_CONFIG)
+    // النظام الجديد يقرأ من Firestore، لكن نبقي هذا
+    // حتى لا نكسر أي شيء يعتمد عليه.
+    // ==========================================
     TASKS_CONFIG: {
         visitAd: {
             id: 'visit_ad',
