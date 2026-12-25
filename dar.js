@@ -260,6 +260,26 @@ async function apiRequest(path, { method = 'GET', body } = {}) {
 }
 
 // ==========================================
+// v3: accurate user merge (no stale fields)
+// ==========================================
+function mergeUser(resUser) {
+  if (!resUser) return;
+  const prev = currentUser || {};
+  currentUser = { ...prev, ...resUser };
+  // Force-update critical numeric fields (never keep stale values)
+  if (typeof resUser.balance === 'number') currentUser.balance = resUser.balance;
+  if (typeof resUser.usdtBalance === 'number') currentUser.usdtBalance = resUser.usdtBalance;
+  if (typeof resUser.tickets === 'number') currentUser.tickets = resUser.tickets;
+  if (typeof resUser.totalEarned === 'number') currentUser.totalEarned = resUser.totalEarned;
+  if (typeof resUser.totalWithdrawn === 'number') currentUser.totalWithdrawn = resUser.totalWithdrawn;
+  if (typeof resUser.lastMiningClaim === 'number') currentUser.lastMiningClaim = resUser.lastMiningClaim;
+  if (typeof resUser.level === 'number') currentUser.level = resUser.level;
+  if (typeof resUser.inviteCount === 'number') currentUser.inviteCount = resUser.inviteCount;
+  miningBalance = currentUser.balance || 0;
+  activeLevel = currentUser.level || 0;
+}
+
+// ==========================================
 // BOOT (v2 — merge user, don't replace)
 // ==========================================
 async function boot() {
@@ -457,8 +477,8 @@ async function claimMining() {
   if (!adOk) return showToast('Ad not available');
   const res = await apiRequest('/mining/claim', { method: 'POST' });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
-  miningBalance = currentUser.balance || 0;
+  // v3: accurate merge
+  mergeUser(res.user);
   renderAll();
   showToast(`+${res.reward || 0} ${CONFIG.tokenSymbol}`);
 }
@@ -515,8 +535,8 @@ async function claimAdsReward() {
   if (adWatchedLocal < CONFIG.ADS_BATCH) return showToast('Watch all ads first');
   const res = await apiRequest('/ads/claim', { method: 'POST', body: { watchedCount: adWatchedLocal } });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
-  miningBalance = currentUser.balance || 0;
+  // v3: accurate merge
+  mergeUser(res.user);
   resetAdsState();
   vibrate('success');
   showToast(`+${res.reward} ${CONFIG.tokenSymbol}`);
@@ -563,8 +583,8 @@ async function taskAction(taskId, action) {
   if (action === 'verify') {
     const res = await apiRequest('/tasks/verify', { method: 'POST', body: { taskId } });
     if (!res.success) return showToast(res.error || 'Verification failed');
-    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
-    miningBalance = currentUser.balance || 0;
+    // v3: accurate merge
+    mergeUser(res.user);
     vibrate('success');
     showToast(`+${res.reward} ${CONFIG.tokenSymbol}`);
     renderAll();
@@ -643,7 +663,8 @@ async function spinWheel() {
 
   const res = await apiRequest('/wheel/spin', { method: 'POST', body: apiBody });
   if (res.success) {
-    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
+    // v3: accurate merge
+    mergeUser(res.user);
     if (result) result.textContent = `🎉 ${v} × ${mult} = ${total.toLocaleString('en')} ${cur}`;
     vibrate('success');
     confettiFx();
@@ -698,7 +719,8 @@ async function buyTickets(pkg) {
       console.error('Tickets confirm failed:', confirm.error);
       return showToast(confirm.error || 'Confirm failed', 5000);
     }
-    currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
+    // v3: accurate merge
+    mergeUser(confirm.user);
     showToast(`+${pkg.tickets} tickets!`);
     vibrate('success');
     renderAll();
@@ -741,7 +763,8 @@ async function submitWithdraw() {
   if (res.success) {
     showToast('Withdrawal submitted!');
     vibrate('success');
-    currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
+    // v3: accurate merge
+    mergeUser(res.user);
     renderAll();
   } else {
     showToast(res.error || 'Withdrawal failed');
@@ -781,7 +804,8 @@ async function swap() {
   if (lvl < 10) return showToast('Reach Level 10 to unlock swap');
   const res = await apiRequest('/swap', { method: 'POST', body: { amount, from: 'DAR', to: 'USDT' } });
   if (!res.success) return showToast(res.error || 'Swap failed');
-  currentUser = currentUser ? Object.assign({}, currentUser, res.user || {}) : (res.user || currentUser);
+  // v3: accurate merge
+  mergeUser(res.user);
   showToast(`Swapped ${amount} DAR → USDT`);
   renderAll();
 }
@@ -904,7 +928,8 @@ async function upgradePlan(plan) {
       console.error('Upgrade failed:', confirm.error);
       return showToast(confirm.error || 'Upgrade failed', 5000);
     }
-    currentUser = currentUser ? Object.assign({}, currentUser, confirm.user || {}) : (confirm.user || currentUser);
+    // v3: accurate merge
+    mergeUser(confirm.user);
     activeLevel = plan.level;
     showToast(`Upgraded to Level ${plan.level}!`);
     vibrate('success');
