@@ -243,9 +243,16 @@ async function verifyTonPayment(intent, boc) {
 async function loadAllTasks() {
     if (!db) return [];
     try {
-        const snap = await db.collection(TASKS_COLLECTION).where('active', '==', true).orderBy('createdAt', 'asc').get();
-        return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    } catch { return []; }
+        // v3: no orderBy — avoids composite index requirement
+        const snap = await db.collection(TASKS_COLLECTION).where('active', '==', true).get();
+        const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        // Sort in JS by createdAt (asc)
+        tasks.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        return tasks;
+    } catch (e) {
+        console.error('loadAllTasks error:', e.message, e.code);
+        return [];
+    }
 }
 
 async function getTaskById(taskId) {
@@ -922,7 +929,8 @@ app.post('/api/mining/upgrade-intent', authMw, async (req, res) => {
         const curLevel = user.level || 0;
         const target = parseInt(level, 10);
         if (isNaN(target) || target !== curLevel + 1) return res.json({ success: false, error: 'You can only upgrade to next level' });
-        const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
+        // ✅ LEVEL 10 = 10 TON
+        const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 10, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
         const price = LEVELS[target] || 0;
         if (price <= 0) return res.json({ success: false, error: 'Level is free' });
         if (!OWNER_WALLET) return res.json({ success: false, error: 'OWNER_WALLET not set' });
@@ -948,7 +956,8 @@ app.post('/api/mining/upgrade', authMw, async (req, res) => {
                 if (intentDoc.status !== 'pending') return res.json({ success: false, error: 'Intent already used' });
                 if (intentDoc.userId !== String(req.tg.id)) return res.json({ success: false, error: 'Intent does not belong to you' });
                 if (Date.now() > intentDoc.expiresAt) return res.json({ success: false, error: 'Intent expired' });
-                const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
+                // ✅ LEVEL 10 = 10 TON
+                const LEVELS = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 10, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6];
                 const intent = { ...intentDoc, amountTon: LEVELS[target] || 0 };
                 try { await verifyTonPayment(intent, boc); } catch (e) { return res.json({ success: false, error: e.message }); }
                 await markTonIntentConfirmed(requestId);
