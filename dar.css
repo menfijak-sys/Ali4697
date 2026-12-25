@@ -247,7 +247,7 @@ html, body {
 }
 
 /* ==========================================
-   LEVELS HORIZONTAL
+   LEVELS HORIZONTAL (kept for backwards compatibility)
    ========================================== */
 .levels-scroll {
   display: flex;
@@ -288,6 +288,32 @@ html, body {
   border-radius: 10px;
   padding: 6px 10px;
 }
+
+/* ==========================================
+   LEVELS GRID (v2 — 3 columns, all levels)
+   ========================================== */
+.levels-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.levels-grid .level-chip {
+  flex: initial;
+  min-width: 0;
+  border-radius: 14px;
+  padding: 12px 8px;
+}
+.levels-grid .level-chip .lv-name { font-size: 13px; }
+.levels-grid .level-chip .lv-rate { font-size: 11px; margin: 4px 0; }
+.levels-grid .level-chip .lv-price {
+  font-size: 11px;
+  border-radius: 8px;
+  padding: 4px 6px;
+  display: inline-block;
+}
+.level-chip.locked { opacity: 0.55; }
+.level-chip.locked .lv-price { background: var(--bg-card); color: var(--text-dim); }
 
 /* ==========================================
    BUTTONS
