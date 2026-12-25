@@ -54,7 +54,7 @@ const CONFIG = {
   ADS_REWARD: 20,
   ADS_COOLDOWN: 6 * 60 * 60 * 1000,
   ADS_MIN_GAP: 18,
-  MINING_COOLDOWN: 60 * 60 * 1000,   // 1 hour
+  MINING_COOLDOWN: 60 * 60 * 1000,
   DAILY_CHALLENGES: [
     { count: 50,  reward: 25  },
     { count: 75,  reward: 50  },
@@ -859,7 +859,6 @@ function renderLevelsScroll() {
       if (lvl && lvl.price > 0 && lvl.level !== activeLevel) upgradePlan(lvl);
     };
   });
-  // auto-scroll to current level
   const current = container.querySelector('.level-chip.current');
   if (current) current.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
 }
