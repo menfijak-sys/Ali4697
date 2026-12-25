@@ -174,7 +174,7 @@ async function sendPayout(toAddress, amountDAR) {
 }
 
 // ==========================================
-// 3. TON PAYMENT VERIFICATION (v3 — search all msgs)
+// 3. TON PAYMENT VERIFICATION (v3 — search ALL messages)
 // ==========================================
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
