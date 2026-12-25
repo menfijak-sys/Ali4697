@@ -62,11 +62,11 @@ const userCache = new Map();
 const userSessions = new Map();
 const adminSessions = new Map();
 const spamProtection = new Map();
-const lastBotMessage = new Map(); 
-const verifyingUsers = new Set(); 
+const lastBotMessage = new Map();
+const verifyingUsers = new Set();
 const pendingLargeWithdrawals = new Map();
 
-const USERS_COLLECTION = 'users'; 
+const USERS_COLLECTION = 'users';
 const STATS_COLLECTION = 'stats';
 
 const formatAmount = (amt) => `${parseFloat(amt).toFixed(2)} $DAR`;
@@ -149,8 +149,8 @@ async function getMissingChannels(userId) {
             if (!['member', 'administrator', 'creator'].includes(member.status)) {
                 missing.push(ch);
             }
-        } catch (e) { 
-            missing.push(ch); 
+        } catch (e) {
+            missing.push(ch);
         }
     }
     return missing;
@@ -198,7 +198,7 @@ async function getVerificationMessage(userId, firstName) {
     config.REQUIRED_CHANNELS.forEach(ch => {
         const isMissing = missing.find(m => m.username === ch.username);
         const icon = isMissing ? '❌' : '✅';
-        const link = `https://t.me/${ch.username.replace('@','')}`;
+        const link = `https://t.me/${ch.username.replace('@', '')}`;
         channelList += `${icon} <a href="${link}">${ch.name}</a>\n`;
     });
 
@@ -217,10 +217,10 @@ async function getVerificationMessage(userId, firstName) {
 
 async function completeVerification(ctx, userId) {
     const cur = await getUser(userId);
-    
+
     if (cur.isVerified) {
         await cleanUserMsg(ctx);
-        return smartSend(ctx, 
+        return smartSend(ctx,
             `👋 Welcome back, <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
             `━━━━━━━━━━━━━━━━━━━━\n` +
             `💳 Balance: <b>${formatAmount(cur.balance)}</b> (${formatUSD(cur.balance)})\n` +
@@ -248,15 +248,15 @@ async function completeVerification(ctx, userId) {
                 inviteCount: (refUser.inviteCount || 0) + 1,
                 history: [...(refUser.history || []), { type: 'Referral Bonus', amount: config.APP_CONFIG.referralBonus, date: Date.now() }]
             }, true);
-            
+
             await updateCacheAndDb(userId, { referralRewarded: true }, true);
-            
-            bot.telegram.sendMessage(cur.referredBy, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}).`, { parse_mode: 'HTML' }).catch(()=>{});
+
+            bot.telegram.sendMessage(cur.referredBy, `🎉 <b>New Referral!</b>\nYou earned <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}).`, { parse_mode: 'HTML' }).catch(() => {});
         }
     }
 
     await cleanUserMsg(ctx);
-    await smartSend(ctx, 
+    await smartSend(ctx,
         `👋 Welcome <b>${escapeHtml(ctx.from.first_name)}</b>!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `✅ Your account is now verified.\n` +
@@ -303,12 +303,13 @@ bot.start(async (ctx) => {
             userId, username: ctx.from.username || '', firstName: ctx.from.first_name || 'User',
             balance: 0, totalEarned: 0, inviteCount: 0, withdrawCount: 0,
             referredBy: validReferrer, isVerified: false, walletAddress: null,
-            lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false
+            lastWithdrawAt: 0, history: [], createdAt: Date.now(), referralRewarded: false,
+            level: 0, miningBalance: 0, usdtBalance: 0
         };
         if (db) await db.collection(USERS_COLLECTION).doc(userId).set(user);
         userCache.set(userId, user);
         if (db) await db.collection(STATS_COLLECTION).doc('counters').set({ totalUsers: admin.firestore.FieldValue.increment(1) }, { merge: true });
-        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(()=>{});
+        if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `👤 <b>New User:</b> ${escapeHtml(ctx.from.first_name)} (@${ctx.from.username || 'None'})\nID: <code>${userId}</code>`, { parse_mode: 'HTML' }).catch(() => {});
     }
 
     const verifyMsg = await getVerificationMessage(userId, ctx.from.first_name);
@@ -329,8 +330,12 @@ bot.hears('✅ Verify Membership', async (ctx) => {
         } else {
             await completeVerification(ctx, userId);
         }
-    } catch (e) { console.error('Verify error:', e); smartSend(ctx, '⚠️ Error verifying, please try again.', verifyKeyboard); }
-    finally { verifyingUsers.delete(userId); }
+    } catch (e) {
+        console.error('Verify error:', e);
+        smartSend(ctx, '⚠️ Error verifying, please try again.', verifyKeyboard);
+    } finally {
+        verifyingUsers.delete(userId);
+    }
 });
 
 // ==========================================
@@ -339,7 +344,7 @@ bot.hears('✅ Verify Membership', async (ctx) => {
 bot.hears('💰 Balance', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
-    smartSend(ctx, 
+    smartSend(ctx,
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `🆔 ID: <code>${user.userId}</code>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -365,7 +370,7 @@ bot.hears('📜 History', async (ctx) => {
     if (hist.length === 0) return smartSend(ctx, '📭 <b>No transactions found.</b>', mainKeyboard);
     let text = `📜 <b>Transaction History</b>\n━━━━━━━━━━━━━━━━━━━━\n`;
     hist.slice(-5).reverse().forEach(tx => {
-        const date = new Date(tx.date).toLocaleDateString('en-GB'); 
+        const date = new Date(tx.date).toLocaleDateString('en-GB');
         const icon = tx.amount > 0 ? '🟢' : '🔴';
         text += `${icon} ${tx.type}: <b>${formatAmount(tx.amount)}</b> (${date})\n`;
     });
@@ -375,7 +380,7 @@ bot.hears('📜 History', async (ctx) => {
 bot.hears('🔗 Referral', async (ctx) => {
     await cleanUserMsg(ctx);
     const link = `https://t.me/${ctx.botInfo.username}?start=${ctx.from.id}`;
-    smartSend(ctx, 
+    smartSend(ctx,
         `🔗 <b>Your Referral Link</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `<code>${link}</code>\n\n` +
         `Earn <b>${formatAmount(config.APP_CONFIG.referralBonus)}</b> (${formatUSD(config.APP_CONFIG.referralBonus)}) for each verified user!\n` +
@@ -394,7 +399,7 @@ bot.hears('🔗 Referral', async (ctx) => {
 bot.hears('⚙️ Settings', async (ctx) => {
     await cleanUserMsg(ctx);
     const user = await getUser(ctx.from.id.toString());
-    smartSend(ctx, 
+    smartSend(ctx,
         `⚙️ <b>Settings</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Current Wallet:\n<code>${user.walletAddress || 'Not set'}</code>\n\n` +
         `🔐 Status: ${user.isVerified ? 'Verified ✅' : 'Not Verified ❌'}`,
@@ -421,13 +426,13 @@ bot.hears('💸 Withdraw', async (ctx) => {
     const now = Date.now();
     if (now - user.lastWithdrawAt < config.APP_CONFIG.withdrawCooldown) {
         const left = config.APP_CONFIG.withdrawCooldown - (now - user.lastWithdrawAt);
-        return smartSend(ctx, `⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left/3600000)}h ${Math.floor((left%3600000)/60000)}m</b>`, mainKeyboard);
+        return smartSend(ctx, `⏰ <b>Cooldown Active</b>\nWait <b>${Math.floor(left / 3600000)}h ${Math.floor((left % 3600000) / 60000)}m</b>`, mainKeyboard);
     }
     if (user.balance < config.APP_CONFIG.minWithdrawAmount) {
         return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nMinimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b> (${formatUSD(config.APP_CONFIG.minWithdrawAmount)})\nYour Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})`, mainKeyboard);
     }
     userSessions.set(userId, { action: 'awaiting_amount' });
-    smartSend(ctx, 
+    smartSend(ctx,
         `💸 <b>Withdrawal Request</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Your Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
         `📉 Minimum: <b>${formatAmount(config.APP_CONFIG.minWithdrawAmount)}</b> (${formatUSD(config.APP_CONFIG.minWithdrawAmount)})\n\n` +
@@ -446,7 +451,7 @@ bot.hears('🔙 Back to Menu', async (ctx) => {
         const msg = await getVerificationMessage(ctx.from.id.toString(), ctx.from.first_name);
         return msg ? smartSend(ctx, msg, verifyKeyboard) : completeVerification(ctx, ctx.from.id.toString());
     }
-    smartSend(ctx, 
+    smartSend(ctx,
         `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})\n` +
@@ -492,7 +497,7 @@ async function startBroadcast(adminId, messageObj) {
                 success++;
             } catch (e) {}
         }));
-        if (i % 100 === 0 && i > 0) bot.telegram.editMessageText(adminId, statusMsg.message_id, null, `⏳ Progress: ${i}/${users.length}...`).catch(()=>{});
+        if (i % 100 === 0 && i > 0) bot.telegram.editMessageText(adminId, statusMsg.message_id, null, `⏳ Progress: ${i}/${users.length}...`).catch(() => {});
         await new Promise(r => setTimeout(r, 1000));
     }
     bot.telegram.editMessageText(adminId, statusMsg.message_id, null, `✅ <b>Broadcast Complete!</b>\nSent to ${success} users.`, { parse_mode: 'HTML' });
@@ -511,7 +516,7 @@ bot.on('text', async (ctx) => {
         await cleanUserMsg(ctx);
         userSessions.delete(userId);
         const user = await getUser(userId);
-        return smartSend(ctx, 
+        return smartSend(ctx,
             `👋 Hello, <b>${escapeHtml(user.firstName)}</b>!\n` +
             `💳 Balance: <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)})`,
             mainKeyboard
@@ -583,7 +588,7 @@ bot.on('text', async (ctx) => {
             if (target) {
                 await updateCacheAndDb(targetId, { balance: target.balance + amount }, true);
                 adminSessions.set(userId, { loggedIn: true });
-                bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> (${formatUSD(amount)}) from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b> (${formatUSD(target.balance + amount)})`, { parse_mode: 'HTML' }).catch(()=>{});
+                bot.telegram.sendMessage(targetId, `🎁 <b>Congratulations!</b>\n\nYou received a gift of <b>${amount} $DAR</b> (${formatUSD(amount)}) from the Admin!\nYour new balance: <b>${formatAmount(target.balance + amount)}</b> (${formatUSD(target.balance + amount)})`, { parse_mode: 'HTML' }).catch(() => {});
                 return ctx.reply(`✅ Added ${amount} DAR to user ${targetId}. User notified.`, adminKeyboard);
             }
         }
@@ -601,7 +606,7 @@ bot.on('text', async (ctx) => {
             return smartSend(ctx, `❌ <b>Insufficient Balance</b>\nYour balance is <b>${formatAmount(user.balance)}</b> (${formatUSD(user.balance)}). Please try again.`, withdrawKeyboard);
         }
         userSessions.set(userId, { action: 'awaiting_wallet', amount: amount });
-        smartSend(ctx, 
+        smartSend(ctx,
             `✅ Amount set to: <b>${formatAmount(amount)}</b> (${formatUSD(amount)})\n\n` +
             `📤 Now, please send your <b>BEP-20 (BSC)</b> wallet address from trust wallet:\n` +
             `<i>Example: 0x8fB2...2067</i>`,
@@ -640,7 +645,7 @@ bot.on('text', async (ctx) => {
                 const keyboard = Markup.inlineKeyboard([
                     [Markup.button.callback('✅ Approve', `approve_${requestId}`), Markup.button.callback('❌ Reject', `reject_${requestId}`)]
                 ]);
-                bot.telegram.sendMessage(ADMIN_ID, adminMsg, { parse_mode: 'HTML', ...keyboard }).catch(()=>{});
+                bot.telegram.sendMessage(ADMIN_ID, adminMsg, { parse_mode: 'HTML', ...keyboard }).catch(() => {});
             }
             return smartSend(ctx, `⏳ <b>Pending Approval</b>\n\nYour withdrawal request for <b>${formatAmount(amount)}</b> (${formatUSD(amount)}) has been sent to the admin for manual review. Please wait.`, mainKeyboard);
         }
@@ -648,21 +653,21 @@ bot.on('text', async (ctx) => {
         await smartSend(ctx, `⏳ <b>Processing your withdrawal...</b>\nPlease wait a moment.`, backKeyboard);
         const tokenBal = await getTokenBalance();
         const bnbBal = await getHotWalletBalance();
-        if (tokenBal < amount || bnbBal < 0.0001) { 
+        if (tokenBal < amount || bnbBal < 0.0001) {
             return smartSend(ctx, `⚠️ <b>System Maintenance</b>\nThe treasury is currently being refilled. Please try again later.`, mainKeyboard);
         }
 
         const payout = await sendPayout(text, amount);
         if (!payout.success) {
-            if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `❌ Payout Failed for ${userId}\nError: ${payout.error}`).catch(()=>{});
+            if (ADMIN_ID) bot.telegram.sendMessage(ADMIN_ID, `❌ Payout Failed for ${userId}\nError: ${payout.error}`).catch(() => {});
             return smartSend(ctx, `❌ <b>Processing Error</b>\nNo funds were deducted. Please try again later.`, mainKeyboard);
         }
 
         const newCount = (user.withdrawCount || 0) + 1;
-        await updateCacheAndDb(userId, { 
-            balance: user.balance - amount, 
-            lastWithdrawAt: Date.now(), 
-            walletAddress: text, 
+        await updateCacheAndDb(userId, {
+            balance: user.balance - amount,
+            lastWithdrawAt: Date.now(),
+            walletAddress: text,
             withdrawCount: newCount,
             history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
         }, true);
@@ -678,10 +683,10 @@ bot.on('text', async (ctx) => {
                              `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n` +
                              `✅ Status: Confirmed\n` +
                              `🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`;
-            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
         }
 
-        smartSend(ctx, 
+        smartSend(ctx,
             `✅ <b>Withdrawal Successful!</b>\n\n` +
             `💸 Amount: <b>${formatAmount(amount)}</b> (${formatUSD(amount)})\n` +
             `💳 Wallet: <code>${text}</code>\n\n` +
@@ -704,25 +709,25 @@ bot.on('text', async (ctx) => {
 // 11. ADMIN ACTIONS
 // ==========================================
 bot.action(/^approve_(.+)$/, async (ctx) => {
-    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(() => {});
     const requestId = ctx.match[1];
     const request = pendingLargeWithdrawals.get(requestId);
-    if (!request) return ctx.answerCbQuery('❌ Request expired or already processed.').catch(()=>{});
-    await ctx.answerCbQuery('⏳ Processing...').catch(()=>{});
-    await ctx.editMessageText(`⏳ Processing payout for ${request.userName}...`).catch(()=>{});
+    if (!request) return ctx.answerCbQuery('❌ Request expired or already processed.').catch(() => {});
+    await ctx.answerCbQuery('⏳ Processing...').catch(() => {});
+    await ctx.editMessageText(`⏳ Processing payout for ${request.userName}...`).catch(() => {});
     const tokenBal = await getTokenBalance();
     const bnbBal = await getHotWalletBalance();
     if (tokenBal < request.amount || bnbBal < 0.0001) {
-        return ctx.editMessageText(`❌ <b>Insufficient Balance.</b>\nPlease refill the wallet and try again.`, { parse_mode: 'HTML' }).catch(()=>{});
+        return ctx.editMessageText(`❌ <b>Insufficient Balance.</b>\nPlease refill the wallet and try again.`, { parse_mode: 'HTML' }).catch(() => {});
     }
     const payout = await sendPayout(request.wallet, request.amount);
-    if (!payout.success) return ctx.editMessageText(`❌ <b>Payout Failed!</b>\nError: ${payout.error}`, { parse_mode: 'HTML' }).catch(()=>{});
+    if (!payout.success) return ctx.editMessageText(`❌ <b>Payout Failed!</b>\nError: ${payout.error}`, { parse_mode: 'HTML' }).catch(() => {});
     const user = await getUser(request.userId);
     const newCount = (user.withdrawCount || 0) + 1;
-    await updateCacheAndDb(request.userId, { 
-        balance: user.balance - request.amount, 
-        lastWithdrawAt: Date.now(), 
-        walletAddress: request.wallet, 
+    await updateCacheAndDb(request.userId, {
+        balance: user.balance - request.amount,
+        lastWithdrawAt: Date.now(),
+        walletAddress: request.wallet,
         withdrawCount: newCount,
         history: [...(user.history || []), { type: 'Withdrawal', amount: -request.amount, date: Date.now(), txHash: payout.txHash }]
     }, true);
@@ -738,28 +743,28 @@ bot.action(/^approve_(.+)$/, async (ctx) => {
                          `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n` +
                          `✅ Status: Confirmed\n` +
                          `🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`;
-        bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+        bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
     }
-    bot.telegram.sendMessage(request.userId, 
+    bot.telegram.sendMessage(request.userId,
         `✅ <b>Withdrawal Approved!</b>\n\n` +
         `💸 Amount: <b>${formatAmount(request.amount)}</b> (${formatUSD(request.amount)})\n` +
         `💳 Wallet: <code>${request.wallet}</code>\n\n` +
         `🔗 <b>Transaction Hash:</b>\n<code>${payout.txHash}</code>\n\n` +
-        `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`, 
+        `<a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`,
         { parse_mode: 'HTML' }
-    ).catch(()=>{});
-    await ctx.editMessageText(`✅ <b>Approved & Paid!</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)} (${formatUSD(request.amount)})\nTx: ${payout.txHash}`, { parse_mode: 'HTML' }).catch(()=>{});
+    ).catch(() => {});
+    await ctx.editMessageText(`✅ <b>Approved & Paid!</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)} (${formatUSD(request.amount)})\nTx: ${payout.txHash}`, { parse_mode: 'HTML' }).catch(() => {});
 });
 
 bot.action(/^reject_(.+)$/, async (ctx) => {
-    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(()=>{});
+    if (ctx.from.id.toString() !== ADMIN_ID) return ctx.answerCbQuery('Not authorized').catch(() => {});
     const requestId = ctx.match[1];
     const request = pendingLargeWithdrawals.get(requestId);
-    if (!request) return ctx.answerCbQuery('❌ Request expired.').catch(()=>{});
+    if (!request) return ctx.answerCbQuery('❌ Request expired.').catch(() => {});
     pendingLargeWithdrawals.delete(requestId);
-    bot.telegram.sendMessage(request.userId, `❌ <b>Withdrawal Rejected</b>\n\nYour request for <b>${formatAmount(request.amount)}</b> (${formatUSD(request.amount)}) was rejected by the admin. Your funds remain in your balance.`, { parse_mode: 'HTML' }).catch(()=>{});
-    await ctx.answerCbQuery('Rejected').catch(()=>{});
-    await ctx.editMessageText(`❌ <b>Request Rejected.</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)} (${formatUSD(request.amount)})`, { parse_mode: 'HTML' }).catch(()=>{});
+    bot.telegram.sendMessage(request.userId, `❌ <b>Withdrawal Rejected</b>\n\nYour request for <b>${formatAmount(request.amount)}</b> (${formatUSD(request.amount)}) was rejected by the admin. Your funds remain in your balance.`, { parse_mode: 'HTML' }).catch(() => {});
+    await ctx.answerCbQuery('Rejected').catch(() => {});
+    await ctx.editMessageText(`❌ <b>Request Rejected.</b>\nUser: ${request.userName}\nAmount: ${formatAmount(request.amount)} (${formatUSD(request.amount)})`, { parse_mode: 'HTML' }).catch(() => {});
 });
 
 bot.on('photo', async (ctx) => {
@@ -853,7 +858,10 @@ app.post('/api/init', authMw, async (req, res) => {
                 minWithdrawAmount: config.APP_CONFIG.minWithdrawAmount,
             }
         });
-    } catch (e) { console.error('API /init:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /init:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/ads/claim', authMw, async (req, res) => {
@@ -871,7 +879,10 @@ app.post('/api/ads/claim', authMw, async (req, res) => {
             history: [...(user.history || []), { type: 'Ad Reward', amount: reward, date: Date.now() }]
         }, true);
         res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward } });
-    } catch (e) { console.error('API /ads/claim:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /ads/claim:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/tasks/verify', authMw, async (req, res) => {
@@ -898,23 +909,42 @@ app.post('/api/tasks/verify', authMw, async (req, res) => {
             history: [...(user.history || []), { type: 'Task Reward', amount: task.reward, date: Date.now() }]
         }, true);
         res.json({ success: true, reward: task.reward, user: { ...user, balance: (user.balance || 0) + task.reward } });
-    } catch (e) { console.error('API /tasks/verify:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /tasks/verify:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/wheel/spin', authMw, async (req, res) => {
     try {
-        const { reward } = req.body || {};
-        const allowed = [5, 10, 20, 25, 50, 75, 100, 200];
-        if (!allowed.includes(reward)) return res.json({ success: false, error: 'Invalid reward' });
+        const { reward, type } = req.body || {};
+        const allowedDar = [1, 2, 3, 5, 10, 20, 25, 50, 75, 100, 200, 500, 1000, 2000, 5000, 10000];
+        const allowedUsdt = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, 10000];
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'User not found' });
-        await updateCacheAndDb(req.tg.id, {
-            balance: (user.balance || 0) + reward,
-            totalEarned: (user.totalEarned || 0) + reward,
-            history: [...(user.history || []), { type: 'Lucky Wheel', amount: reward, date: Date.now() }]
-        }, true);
-        res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward } });
-    } catch (e) { console.error('API /wheel/spin:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+        const amt = parseFloat(reward) || 0;
+        if (amt <= 0) return res.json({ success: false, error: 'Invalid reward' });
+
+        if (type === 'USDT') {
+            if (!allowedUsdt.includes(amt)) return res.json({ success: false, error: 'Invalid USDT reward' });
+            await updateCacheAndDb(req.tg.id, {
+                usdtBalance: (user.usdtBalance || 0) + amt,
+                history: [...(user.history || []), { type: 'Lucky Wheel (USDT)', amount: amt, date: Date.now() }]
+            }, true);
+            return res.json({ success: true, reward: amt, user: { ...user, usdtBalance: (user.usdtBalance || 0) + amt } });
+        } else {
+            if (!allowedDar.includes(amt)) return res.json({ success: false, error: 'Invalid DAR reward' });
+            await updateCacheAndDb(req.tg.id, {
+                balance: (user.balance || 0) + amt,
+                totalEarned: (user.totalEarned || 0) + amt,
+                history: [...(user.history || []), { type: 'Lucky Wheel', amount: amt, date: Date.now() }]
+            }, true);
+            return res.json({ success: true, reward: amt, user: { ...user, balance: (user.balance || 0) + amt } });
+        }
+    } catch (e) {
+        console.error('API /wheel/spin:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/mining/upgrade', authMw, async (req, res) => {
@@ -927,7 +957,10 @@ app.post('/api/mining/upgrade', authMw, async (req, res) => {
         if (isNaN(target) || target !== curLevel + 1) return res.json({ success: false, error: 'You can only upgrade to next level' });
         await updateCacheAndDb(req.tg.id, { level: target }, true);
         res.json({ success: true, user: { ...user, level: target } });
-    } catch (e) { console.error('API /mining/upgrade:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /mining/upgrade:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/mining/save', authMw, async (req, res) => {
@@ -938,7 +971,10 @@ app.post('/api/mining/save', authMw, async (req, res) => {
         const newBalance = parseFloat(balance) || 0;
         await updateCacheAndDb(req.tg.id, { miningBalance: newBalance }, true);
         res.json({ success: true, user: { ...user, miningBalance: newBalance } });
-    } catch (e) { console.error('API /mining/save:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /mining/save:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/mining/claim', authMw, async (req, res) => {
@@ -954,7 +990,10 @@ app.post('/api/mining/claim', authMw, async (req, res) => {
             history: [...(user.history || []), { type: 'Mining Claim', amount: reward, date: Date.now() }]
         }, true);
         res.json({ success: true, reward, user: { ...user, balance: (user.balance || 0) + reward, miningBalance: 0 } });
-    } catch (e) { console.error('API /mining/claim:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /mining/claim:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/withdraw/intent', authMw, async (req, res) => {
@@ -982,10 +1021,13 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
                              `💵 Amount: <b>${formatAmount(amount)}</b>\n` +
                              `💳 Wallet: <code>${address}</code>\n` +
                              `🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`;
-            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(()=>{});
+            bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
         }
         res.json({ success: true, user: { ...user, balance: (user.balance || 0) - amount }, txHash: payout.txHash });
-    } catch (e) { console.error('API /withdraw/intent:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /withdraw/intent:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.get('/api/withdrawals', authMw, async (req, res) => {
@@ -998,12 +1040,19 @@ app.get('/api/withdrawals', authMw, async (req, res) => {
             createdAt: h.date
         }));
         res.json({ success: true, items });
-    } catch (e) { console.error('API /withdrawals:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /withdrawals:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.get('/api/referrals', authMw, async (req, res) => {
-    try { res.json({ success: true, items: [] }); }
-    catch (e) { console.error('API /referrals:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    try {
+        res.json({ success: true, items: [] });
+    } catch (e) {
+        console.error('API /referrals:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 app.post('/api/swap', authMw, async (req, res) => {
@@ -1027,7 +1076,10 @@ app.post('/api/swap', authMw, async (req, res) => {
         } else {
             res.json({ success: false, error: 'Unsupported pair' });
         }
-    } catch (e) { console.error('API /swap:', e); res.status(500).json({ success: false, error: 'Server error' }); }
+    } catch (e) {
+        console.error('API /swap:', e);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
 // ==========================================
@@ -1041,6 +1093,7 @@ app.get('/', async (req, res) => {
             totalUsers = doc.exists ? doc.data().totalUsers : 0;
         }
     } catch (e) {}
+
     res.send(`
         <!DOCTYPE html>
         <html lang="en">
