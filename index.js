@@ -1064,9 +1064,21 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
             return res.json({ success: true, pending: true, user: { ...user, usdtBalance: newUsdtBalance, totalWithdrawn: newTotalWithdrawn } });
         }
 
+        // v3: Mini App DAR withdrawal limits
         if (!amount || amount < config.APP_CONFIG.minWithdrawAmount) return res.json({ success: false, error: `Minimum ${config.APP_CONFIG.minWithdrawAmount}` });
+        if (amount > 2000) return res.json({ success: false, error: 'Maximum 2000 DAR per withdrawal' });
         if (amount > (user.balance || 0)) return res.json({ success: false, error: 'Insufficient balance' });
         if (!/^0x[a-fA-F0-9]{40}$/.test(address || '')) return res.json({ success: false, error: 'Invalid address' });
+
+        // v3: 12h cooldown for Mini App DAR withdrawals
+        const cooldown = config.APP_CONFIG.withdrawCooldown || 12 * 60 * 60 * 1000;
+        if (user.lastWithdrawAt && Date.now() - user.lastWithdrawAt < cooldown) {
+            const left = cooldown - (Date.now() - user.lastWithdrawAt);
+            const h = Math.floor(left / 3600000);
+            const m = Math.floor((left % 3600000) / 60000);
+            return res.json({ success: false, error: `Cooldown active. Wait ${h}h ${m}m` });
+        }
+
         const payout = await sendPayout(address, amount);
         if (!payout.success) return res.json({ success: false, error: payout.error });
         const newCount = (user.withdrawCount || 0) + 1;
@@ -1082,7 +1094,7 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
             history: [...(user.history || []), { type: 'Withdrawal', amount: -amount, date: Date.now(), txHash: payout.txHash }]
         }, true);
         if (WITHDRAWAL_GROUP_ID) {
-            const groupMsg = `🚨 <b>NEW WITHDRAWAL (Mini App)</b> 🚨\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${req.tg.id}</code>\n💵 Amount: <b>${formatAmount(amount)}</b>\n💳 Wallet: <code>${address}</code>\n🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>`;
+            const groupMsg = `🚨 <b>NEW WITHDRAWAL (Mini App)</b> 🚨\n━━━━━━━━━━━━━━━━━━━━\n👤 User: ${escapeHtml(user.firstName)}\n🆔 ID: <code>${req.tg.id}</code>\n💵 Amount: <b>${formatAmount(amount)}</b> (${formatUSD(amount)})\n💳 Wallet: <code>${address}</code>\n📊 Referrals: <b>${user.inviteCount}</b> | Withdraws: <b>${newCount}</b>\n🔗 <a href="https://bscscan.com/tx/${payout.txHash}">View on BscScan</a>\n✅ Status: Confirmed\n🤖 <b>Start Earning Now:</b> @DarNetworkAirdropbot`;
             bot.telegram.sendMessage(WITHDRAWAL_GROUP_ID, groupMsg, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
         }
         res.json({ success: true, user: { ...user, balance: newBalance, totalWithdrawn: newTotalWithdrawn }, txHash: payout.txHash });
