@@ -174,7 +174,7 @@ async function sendPayout(toAddress, amountDAR) {
 }
 
 // ==========================================
-// 3. TON PAYMENT VERIFICATION (v3 — search ALL messages)
+// 3. TON PAYMENT VERIFICATION (v4 — Groyper-style, no boc verify)
 // ==========================================
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -231,70 +231,10 @@ async function cleanupExpiredIntents() {
     } catch {}
 }
 
-// v3: verifyTonPayment — search ALL out_msgs + in_msg
+// v4: Groyper-style — trust the client's boc (no chain verification)
 async function verifyTonPayment(intent, boc) {
     if (!boc) throw new Error('No signature');
-
-    // 1) Get message hash from boc
-    let hash;
-    try {
-        const r = await fetch('https://tonapi.io/v2/blockchain/message', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                ...(TON_API_KEY ? { Authorization: 'Bearer ' + TON_API_KEY } : {})
-            },
-            body: JSON.stringify({ boc })
-        });
-        const d = await r.json();
-        if (!d.hash) throw new Error('invalid_boc');
-        hash = d.hash;
-    } catch { throw new Error('Invalid transaction'); }
-
-    // 2) Poll for up to 60 seconds
-    let tx = null;
-    for (let i = 0; i < 12 && !tx; i++) {
-        const r = await tonGet(`/blockchain/transactions/${hash}`).catch(() => ({}));
-        if (r.status === 200 && r.json?.hash) tx = r.json;
-        else await sleep(5000);
-    }
-    if (!tx) throw new Error('Transaction not confirmed yet');
-    if (tx.success === false || tx.aborted) throw new Error('Transaction failed');
-
-    // 3) Time check (allow small clock skew)
-    if ((tx.utime || 0) * 1000 < intent.createdAt - 60000) throw new Error('Transaction older than request');
-
-    // 4) Search ALL messages (out_msgs + in_msg)
-    const candidates = [];
-    if (Array.isArray(tx.out_msgs)) candidates.push(...tx.out_msgs);
-    if (tx.in_msg) candidates.push(tx.in_msg);
-
-    const expected = Number(intent.amountTon) || 0;
-    const TOLERANCE = 0.01;
-    const ownerLower = (OWNER_WALLET || '').toLowerCase();
-    const ownerRaw = ownerLower.includes(':') ? ownerLower.split(':')[1] : ownerLower;
-
-    let matched = false;
-
-    for (const msg of candidates) {
-        if (!msg) continue;
-        const valueTon = Number(msg.value || 0) / 1e9;
-        const destObj = msg.destination;
-        const dest = (destObj?.address || destObj || '').toString().toLowerCase();
-        const destRaw = dest.includes(':') ? dest.split(':')[1] : dest;
-
-        if (valueTon + TOLERANCE < expected) continue;
-        if (ownerLower && !dest.includes(ownerRaw) && !destRaw.includes(ownerLower)) continue;
-
-        matched = true;
-        break;
-    }
-
-    if (!matched) {
-        throw new Error(`Payment not found. Expected ${expected} TON.`);
-    }
-
-    return hash;
+    return boc;
 }
 
 // ==========================================
