@@ -275,6 +275,8 @@ function mergeUser(resUser) {
   if (typeof resUser.lastMiningClaim === 'number') currentUser.lastMiningClaim = resUser.lastMiningClaim;
   if (typeof resUser.level === 'number') currentUser.level = resUser.level;
   if (typeof resUser.inviteCount === 'number') currentUser.inviteCount = resUser.inviteCount;
+  if (typeof resUser.dailyReferrals === 'number') currentUser.dailyReferrals = resUser.dailyReferrals;
+  if (typeof resUser.referralEarnings === 'number') currentUser.referralEarnings = resUser.referralEarnings;
   miningBalance = currentUser.balance || 0;
   activeLevel = currentUser.level || 0;
 }
@@ -477,7 +479,6 @@ async function claimMining() {
   if (!adOk) return showToast('Ad not available');
   const res = await apiRequest('/mining/claim', { method: 'POST' });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  // v3: accurate merge
   mergeUser(res.user);
   renderAll();
   showToast(`+${res.reward || 0} ${CONFIG.tokenSymbol}`);
@@ -535,7 +536,6 @@ async function claimAdsReward() {
   if (adWatchedLocal < CONFIG.ADS_BATCH) return showToast('Watch all ads first');
   const res = await apiRequest('/ads/claim', { method: 'POST', body: { watchedCount: adWatchedLocal } });
   if (!res.success) return showToast(res.error || 'Claim failed');
-  // v3: accurate merge
   mergeUser(res.user);
   resetAdsState();
   vibrate('success');
@@ -583,7 +583,6 @@ async function taskAction(taskId, action) {
   if (action === 'verify') {
     const res = await apiRequest('/tasks/verify', { method: 'POST', body: { taskId } });
     if (!res.success) return showToast(res.error || 'Verification failed');
-    // v3: accurate merge
     mergeUser(res.user);
     vibrate('success');
     showToast(`+${res.reward} ${CONFIG.tokenSymbol}`);
@@ -663,7 +662,6 @@ async function spinWheel() {
 
   const res = await apiRequest('/wheel/spin', { method: 'POST', body: apiBody });
   if (res.success) {
-    // v3: accurate merge
     mergeUser(res.user);
     if (result) result.textContent = `🎉 ${v} × ${mult} = ${total.toLocaleString('en')} ${cur}`;
     vibrate('success');
@@ -719,7 +717,6 @@ async function buyTickets(pkg) {
       console.error('Tickets confirm failed:', confirm.error);
       return showToast(confirm.error || 'Confirm failed', 5000);
     }
-    // v3: accurate merge
     mergeUser(confirm.user);
     showToast(`+${pkg.tickets} tickets!`);
     vibrate('success');
@@ -763,7 +760,6 @@ async function submitWithdraw() {
   if (res.success) {
     showToast('Withdrawal submitted!');
     vibrate('success');
-    // v3: accurate merge
     mergeUser(res.user);
     renderAll();
   } else {
@@ -804,31 +800,44 @@ async function swap() {
   if (lvl < 10) return showToast('Reach Level 10 to unlock swap');
   const res = await apiRequest('/swap', { method: 'POST', body: { amount, from: 'DAR', to: 'USDT' } });
   if (!res.success) return showToast(res.error || 'Swap failed');
-  // v3: accurate merge
   mergeUser(res.user);
   showToast(`Swapped ${amount} DAR → USDT`);
   renderAll();
 }
 
 // ==========================================
-// REFERRAL (v2 — progress bar)
+// REFERRAL (v3 — Active = inviteCount + Earnings + Claim button)
 // ==========================================
 function renderReferral() {
   const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
-  set('activeReferrals', currentUser?.activeReferrals || 0);
+  // v3: Active = inviteCount, Earnings = referralEarnings (or inviteCount × 25 fallback)
+  set('activeReferrals', currentUser?.inviteCount || 0);
   set('inactiveReferrals', currentUser?.inactiveReferrals || 0);
-  set('referralEarnings', Math.floor(currentUser?.referralEarnings || 0).toLocaleString());
+  const refEarnings = (typeof currentUser?.referralEarnings === 'number')
+    ? currentUser.referralEarnings
+    : ((currentUser?.inviteCount || 0) * CONFIG.referralBonus);
+  set('referralEarnings', Math.floor(refEarnings).toLocaleString());
   const linkInput = $('referralLinkInput');
   if (linkInput && userId) linkInput.value = `https://t.me/DarNetworkAirdropbot?start=${userId}`;
 
   const list = $('challengeList');
   if (list) {
     const dailyCount = currentUser?.dailyReferrals || 0;
+    const claimed = new Set(currentUser?.claimedChallenges || []);
     list.innerHTML = CONFIG.DAILY_CHALLENGES.map(ch => {
       const done = dailyCount >= ch.count;
+      const isClaimed = claimed.has(ch.count);
       const progress = Math.min(dailyCount, ch.count);
       const pct = Math.min(100, (progress / ch.count) * 100);
-      return `<div class="challenge-item ${done ? 'done' : ''}">
+      let btn;
+      if (isClaimed) {
+        btn = '<div class="challenge-reward claimed">✅ CLAIMED</div>';
+      } else if (done) {
+        btn = `<button class="claim-challenge-btn" data-challenge="${ch.count}">CLAIM ${ch.reward} USDT</button>`;
+      } else {
+        btn = `<div class="challenge-reward">${ch.reward} USDT</div>`;
+      }
+      return `<div class="challenge-item ${isClaimed ? 'done' : done ? 'ready' : ''}">
         <div class="challenge-progress">
           <div class="challenge-progress-text">
             <span>Invite <b>${ch.count}</b> friends</span>
@@ -836,10 +845,21 @@ function renderReferral() {
           </div>
           <div class="challenge-bar"><i style="width:${pct}%"></i></div>
         </div>
-        <div class="challenge-reward">${done ? '✅' : ''} ${ch.reward} USDT</div>
+        ${btn}
       </div>`;
     }).join('');
   }
+}
+
+async function claimChallenge(count) {
+  if (!count) return;
+  const res = await apiRequest('/referrals/challenge-claim', { method: 'POST', body: { count } });
+  if (!res.success) return showToast(res.error || 'Claim failed');
+  mergeUser(res.user);
+  vibrate('success');
+  showToast(`+${res.reward} USDT`);
+  confettiFx();
+  renderAll();
 }
 
 async function copyReferral() {
@@ -928,7 +948,6 @@ async function upgradePlan(plan) {
       console.error('Upgrade failed:', confirm.error);
       return showToast(confirm.error || 'Upgrade failed', 5000);
     }
-    // v3: accurate merge
     mergeUser(confirm.user);
     activeLevel = plan.level;
     showToast(`Upgraded to Level ${plan.level}!`);
@@ -1014,6 +1033,13 @@ function bindEvents() {
       const tickets = parseInt(pkg.dataset.pkg, 10);
       const p = CONFIG.TICKET_PACKAGES.find(x => x.tickets === tickets);
       if (p) { $('buyTicketsModal')?.classList.add('hidden'); buyTickets(p); }
+    }
+    // v3: claim challenge
+    const ccb = e.target.closest('.claim-challenge-btn');
+    if (ccb) {
+      const count = parseInt(ccb.dataset.challenge, 10);
+      if (count) claimChallenge(count);
+      return;
     }
   });
 }
