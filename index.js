@@ -299,6 +299,7 @@ async function completeVerification(ctx, userId) {
                 balance: refNewBalance,
                 totalEarned: (refUser.totalEarned || 0) + config.APP_CONFIG.referralBonus,
                 inviteCount: (refUser.inviteCount || 0) + 1,
+                dailyReferrals: (refUser.dailyReferrals || 0) + 1,  // v3: increment dailyReferrals
                 tickets: (refUser.tickets || 0) + 1,
                 history: [...(refUser.history || []), { type: 'Referral Bonus', amount: config.APP_CONFIG.referralBonus, date: Date.now() }]
             }, true);
@@ -813,6 +814,18 @@ app.post('/api/init', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'Please open the bot first' });
+        // v3: reset dailyReferrals every 24h
+        const DAY = 24 * 60 * 60 * 1000;
+        if (user.dailyChallengeStart && Date.now() - user.dailyChallengeStart >= DAY) {
+            const newDailyReferrals = 0;
+            const newDailyChallengeStart = Date.now();
+            await updateCacheAndDb(req.tg.id, {
+                dailyReferrals: newDailyReferrals,
+                dailyChallengeStart: newDailyChallengeStart
+            }, true);
+            user.dailyReferrals = newDailyReferrals;
+            user.dailyChallengeStart = newDailyChallengeStart;
+        }
         const tasks = await loadAllTasks();
         res.json({
             success: true,
