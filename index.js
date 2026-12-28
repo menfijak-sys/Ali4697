@@ -300,6 +300,7 @@ async function completeVerification(ctx, userId) {
                 totalEarned: (refUser.totalEarned || 0) + config.APP_CONFIG.referralBonus,
                 inviteCount: (refUser.inviteCount || 0) + 1,
                 dailyReferrals: (refUser.dailyReferrals || 0) + 1,  // v3: increment dailyReferrals
+                referralEarnings: (refUser.referralEarnings || 0) + config.APP_CONFIG.referralBonus,  // v4: referralEarnings
                 tickets: (refUser.tickets || 0) + 1,
                 history: [...(refUser.history || []), { type: 'Referral Bonus', amount: config.APP_CONFIG.referralBonus, date: Date.now() }]
             }, true);
@@ -344,7 +345,9 @@ bot.start(async (ctx) => {
             level: 0, miningBalance: 0, usdtBalance: 0, tickets: 0,
             totalWithdrawn: 0,
             lastMiningClaim: Date.now(),
-            dailyReferrals: 0, dailyChallengeStart: Date.now()
+            dailyReferrals: 0, dailyChallengeStart: Date.now(),
+            referralEarnings: 0,        // v4: referralEarnings
+            claimedChallenges: []       // v4: claimedChallenges
         };
         if (db) await db.collection(USERS_COLLECTION).doc(userId).set(user);
         userCache.set(userId, user);
@@ -814,17 +817,25 @@ app.post('/api/init', authMw, async (req, res) => {
     try {
         const user = await getUser(req.tg.id);
         if (!user) return res.json({ success: false, error: 'Please open the bot first' });
-        // v3: reset dailyReferrals every 24h
+        // v4: fix referralEarnings for existing users
+        if (user.inviteCount > 0 && !user.referralEarnings) {
+            const refEarnings = user.inviteCount * config.APP_CONFIG.referralBonus;
+            await updateCacheAndDb(req.tg.id, { referralEarnings: refEarnings }, true);
+            user.referralEarnings = refEarnings;
+        }
+        // v3: reset dailyReferrals + claimedChallenges every 24h
         const DAY = 24 * 60 * 60 * 1000;
         if (user.dailyChallengeStart && Date.now() - user.dailyChallengeStart >= DAY) {
             const newDailyReferrals = 0;
             const newDailyChallengeStart = Date.now();
             await updateCacheAndDb(req.tg.id, {
                 dailyReferrals: newDailyReferrals,
-                dailyChallengeStart: newDailyChallengeStart
+                dailyChallengeStart: newDailyChallengeStart,
+                claimedChallenges: []  // v4: reset claimedChallenges
             }, true);
             user.dailyReferrals = newDailyReferrals;
             user.dailyChallengeStart = newDailyChallengeStart;
+            user.claimedChallenges = [];
         }
         const tasks = await loadAllTasks();
         res.json({
@@ -1156,6 +1167,36 @@ app.post('/api/swap', authMw, async (req, res) => {
         } else {
             res.json({ success: false, error: 'Unsupported pair' });
         }
+    } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
+});
+
+// ==========================================
+// 12.1 REFERRAL CHALLENGE CLAIM (v4 — NEW)
+// ==========================================
+app.post('/api/referrals/challenge-claim', authMw, async (req, res) => {
+    try {
+        const { count } = req.body || {};
+        const user = await getUser(req.tg.id);
+        if (!user) return res.json({ success: false, error: 'User not found' });
+        const challenges = [
+            { count: 50,  reward: 25  },
+            { count: 75,  reward: 50  },
+            { count: 100, reward: 100 },
+            { count: 250, reward: 300 }
+        ];
+        const ch = challenges.find(c => c.count === parseInt(count, 10));
+        if (!ch) return res.json({ success: false, error: 'Invalid challenge' });
+        if ((user.dailyReferrals || 0) < ch.count) return res.json({ success: false, error: 'Challenge not completed yet' });
+        const claimed = new Set(user.claimedChallenges || []);
+        if (claimed.has(ch.count)) return res.json({ success: false, error: 'Already claimed' });
+        claimed.add(ch.count);
+        const newUsdt = (user.usdtBalance || 0) + ch.reward;
+        await updateCacheAndDb(req.tg.id, {
+            usdtBalance: newUsdt,
+            claimedChallenges: [...claimed],
+            history: [...(user.history || []), { type: 'Daily Challenge Reward', amount: ch.reward, date: Date.now() }]
+        }, true);
+        res.json({ success: true, reward: ch.reward, user: { ...user, usdtBalance: newUsdt, claimedChallenges: [...claimed] } });
     } catch (e) { res.status(500).json({ success: false, error: 'Server error' }); }
 });
 
