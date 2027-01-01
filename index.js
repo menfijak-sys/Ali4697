@@ -420,6 +420,11 @@ bot.hears('💸 Withdraw', async (ctx) => {
     const user = await getUser(userId);
     const missing = await getMissingChannels(userId);
     if (missing.length > 0) return smartSend(ctx, `⚠️ <b>Access Denied</b>\nYou must join all channels to withdraw.`, verifyKeyboard);
+    // v5: second+ withdrawal requires Level 5
+    const withdrawCount = user.withdrawCount || 0;
+    if (withdrawCount >= 1 && (user.level || 0) < 5) {
+        return smartSend(ctx, `🔒 <b>Level Required</b>\nYou have already withdrawn <b>${withdrawCount}</b> time(s).\nTo withdraw again, reach <b>Level 5</b>.\n\nYour Level: <b>${user.level || 0}/5</b>`, mainKeyboard);
+    }
     const now = Date.now();
     if (now - user.lastWithdrawAt < config.APP_CONFIG.withdrawCooldown) {
         const left = config.APP_CONFIG.withdrawCooldown - (now - user.lastWithdrawAt);
@@ -1086,6 +1091,12 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
                 history: [...(user.history || []), { type: 'USDT Withdrawal (Pending)', amount: -amount, date: Date.now() }]
             }, true);
             return res.json({ success: true, pending: true, user: { ...user, usdtBalance: newUsdtBalance, totalWithdrawn: newTotalWithdrawn } });
+        }
+
+        // v5: second+ withdrawal requires Level 5
+        const withdrawCount = user.withdrawCount || 0;
+        if (withdrawCount >= 1 && (user.level || 0) < 5) {
+            return res.json({ success: false, error: 'Reach Level 5 to withdraw again (second+ withdrawal)' });
         }
 
         // v3: Mini App DAR withdrawal limits
