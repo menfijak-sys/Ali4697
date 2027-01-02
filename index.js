@@ -174,6 +174,50 @@ async function sendPayout(toAddress, amountDAR) {
 }
 
 // ==========================================
+// 3.1 WITHDRAWAL REQUIREMENTS (v6)
+// ==========================================
+// Referral requirements per withdrawal count:
+// 1st → 3 referrals, 2nd → 13, 3rd → 23, 4th+ → Level 5
+function getWithdrawRequirement(withdrawCount, level) {
+    const count = Number(withdrawCount) || 0;
+    const lvl = Number(level) || 0;
+    if (count === 0) return { type: 'referrals', required: 3,  label: 'first withdrawal' };
+    if (count === 1) return { type: 'referrals', required: 13, label: 'second withdrawal' };
+    if (count === 2) return { type: 'referrals', required: 23, label: 'third withdrawal' };
+    return { type: 'level', required: 5, label: 'fourth+ withdrawal' };
+}
+
+function checkWithdrawRequirement(user) {
+    const req = getWithdrawRequirement(user.withdrawCount, user.level);
+    if (req.type === 'referrals') {
+        const have = Number(user.inviteCount) || 0;
+        if (have < req.required) {
+            return {
+                ok: false,
+                type: 'referrals',
+                have,
+                required: req.required,
+                label: req.label,
+                error: `You need ${req.required} referrals for your ${req.label}. You have ${have}.`
+            };
+        }
+    } else {
+        const lvl = Number(user.level) || 0;
+        if (lvl < req.required) {
+            return {
+                ok: false,
+                type: 'level',
+                have: lvl,
+                required: req.required,
+                label: req.label,
+                error: `Reach Level ${req.required} for your ${req.label}.`
+            };
+        }
+    }
+    return { ok: true };
+}
+
+// ==========================================
 // 3. TON PAYMENT VERIFICATION (v4 — Groyper-style, no boc verify)
 // ==========================================
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -420,10 +464,25 @@ bot.hears('💸 Withdraw', async (ctx) => {
     const user = await getUser(userId);
     const missing = await getMissingChannels(userId);
     if (missing.length > 0) return smartSend(ctx, `⚠️ <b>Access Denied</b>\nYou must join all channels to withdraw.`, verifyKeyboard);
-    // v5: second+ withdrawal requires Level 5
-    const withdrawCount = user.withdrawCount || 0;
-    if (withdrawCount >= 1 && (user.level || 0) < 5) {
-        return smartSend(ctx, `🔒 <b>Level Required</b>\nYou have already withdrawn <b>${withdrawCount}</b> time(s).\nTo withdraw again, reach <b>Level 5</b>.\n\nYour Level: <b>${user.level || 0}/5</b>`, mainKeyboard);
+    // v6: referral requirements per withdrawal count (1st→3, 2nd→13, 3rd→23, 4th+→Level 5)
+    const wdReq = checkWithdrawRequirement(user);
+    if (!wdReq.ok) {
+        if (wdReq.type === 'referrals') {
+            const remaining = wdReq.required - wdReq.have;
+            return smartSend(ctx,
+                `🔒 <b>Referral Required</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
+                `Your <b>${wdReq.label}</b> requires <b>${wdReq.required}</b> referrals.\n` +
+                `You have: <b>${wdReq.have}/${wdReq.required}</b>\n` +
+                `Invite <b>${remaining}</b> more friend(s) to unlock.`,
+                mainKeyboard
+            );
+        }
+        return smartSend(ctx,
+            `🔒 <b>Level Required</b>\n━━━━━━━━━━━━━━━━━━━━\n` +
+            `Your <b>${wdReq.label}</b> requires <b>Level ${wdReq.required}</b>.\n` +
+            `Your Level: <b>${wdReq.have}/${wdReq.required}</b>`,
+            mainKeyboard
+        );
     }
     const now = Date.now();
     if (now - user.lastWithdrawAt < config.APP_CONFIG.withdrawCooldown) {
@@ -1093,10 +1152,10 @@ app.post('/api/withdraw/intent', authMw, async (req, res) => {
             return res.json({ success: true, pending: true, user: { ...user, usdtBalance: newUsdtBalance, totalWithdrawn: newTotalWithdrawn } });
         }
 
-        // v5: second+ withdrawal requires Level 5
-        const withdrawCount = user.withdrawCount || 0;
-        if (withdrawCount >= 1 && (user.level || 0) < 5) {
-            return res.json({ success: false, error: 'Reach Level 5 to withdraw again (second+ withdrawal)' });
+        // v6: referral requirements per withdrawal count (1st→3, 2nd→13, 3rd→23, 4th+→Level 5)
+        const wdReq = checkWithdrawRequirement(user);
+        if (!wdReq.ok) {
+            return res.json({ success: false, error: wdReq.error });
         }
 
         // v3: Mini App DAR withdrawal limits
